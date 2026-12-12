@@ -487,7 +487,7 @@ class _DashboardPageState extends State<DashboardPage> {
                   Icon(Icons.cloud_sync_outlined,
                       color: MimiVentColors.mint, size: 19),
                   SizedBox(width: 11),
-                  Text('切换回 NAS MQTT 控制'),
+                  Text('切换回 MQTT 网关控制'),
                 ]),
               ),
             if (c.nasMqttActive && widget.onConnectBluetooth != null)
@@ -534,7 +534,7 @@ class _DashboardPageState extends State<DashboardPage> {
               child: Row(children: [
                 Icon(Icons.lan_outlined, color: MimiVentColors.mint, size: 19),
                 SizedBox(width: 11),
-                Text('设备网络与 NAS 控制'),
+                Text('设备网络与网关控制'),
               ]),
             ),
             if (c.connected &&

@@ -26,17 +26,14 @@ class NasGatewayTransport {
   static bool _configurationUpdating = false;
 
   NasGatewayTransport({HttpClient Function()? httpClientFactory})
-      : _httpClientFactory = httpClientFactory ?? _createHttpClient;
+      : _httpClientFactory = httpClientFactory;
 
-  final HttpClient Function() _httpClientFactory;
+  final HttpClient Function()? _httpClientFactory;
 
   HttpClient? _client;
   String? _clientKey;
   int _clientGeneration = -1;
   bool _disposed = false;
-
-  static HttpClient _createHttpClient() =>
-      HttpClient(context: SecurityContext(withTrustedRoots: false));
 
   bool _isCurrentConfiguration(int generation) =>
       !_disposed &&
@@ -50,7 +47,7 @@ class NasGatewayTransport {
 
   NasGatewayException _configurationChanged() => const NasGatewayException(
         'GATEWAY_CONFIG_CHANGED',
-        'NAS 网关配置已变化，请重试',
+        '网关配置已变化，请重试',
       );
 
   HttpClient _httpClient(Uri uri, String certificatePin) {
@@ -62,15 +59,56 @@ class NasGatewayTransport {
     }
 
     _closeClient(force: true);
-    final client = _httpClientFactory()..connectionTimeout = _timeout;
-    client.badCertificateCallback = (certificate, host, port) =>
-        host == uri.host &&
-        port == uri.port &&
-        sha256.convert(certificate.der).toString() == certificatePin;
+    final generation = _configurationGeneration;
+    final client = _httpClientFactory?.call() ??
+        _createPinnedClient(uri, certificatePin, generation);
+    client.connectionTimeout = _timeout;
     _client = client;
     _clientKey = key;
     _clientGeneration = _configurationGeneration;
     _openClients.add(client);
+    return client;
+  }
+
+  HttpClient _createPinnedClient(Uri endpoint, String pin, int generation) {
+    final context = SecurityContext(withTrustedRoots: false);
+    final client = HttpClient()..findProxy = (_) => 'DIRECT';
+    client.connectionFactory = (uri, proxyHost, proxyPort) async {
+      if (uri.scheme != 'https' ||
+          uri.host != endpoint.host ||
+          uri.port != endpoint.port ||
+          proxyHost != null ||
+          !RegExp(r'^[0-9a-f]{64}$').hasMatch(pin)) {
+        throw const HandshakeException('网关地址或证书指纹无效');
+      }
+      // Dart 的证书回调可能得到链中的 CA。先完成握手，在 HTTP 层
+      // 拿到连接前核对同一 socket 的叶证书，认证头不会发往未验证的连接。
+      final task = await SecureSocket.startConnect(
+        uri.host,
+        uri.port,
+        context: context,
+        onBadCertificate: (_) => true,
+      );
+      SecureSocket? socket;
+      try {
+        socket = await task.socket.timeout(_timeout);
+        final leaf = socket.peerCertificate;
+        if (leaf == null || sha256.convert(leaf.der).toString() != pin) {
+          throw const HandshakeException('网关证书指纹不匹配');
+        }
+        if (!_isCurrentConfiguration(generation)) {
+          throw _configurationChanged();
+        }
+        return task;
+      } catch (_) {
+        if (socket != null) {
+          socket.destroy();
+        } else {
+          task.cancel();
+        }
+        rethrow;
+      }
+    };
     return client;
   }
 
@@ -124,7 +162,7 @@ class NasGatewayTransport {
     final value = url.trim();
     final pin = certificatePin.trim().toLowerCase();
     if (enabled && value.isEmpty) {
-      throw const FormatException('请填写 NAS 网关 HTTPS 地址');
+      throw const FormatException('请填写网关 HTTPS 地址');
     }
     if (value.isNotEmpty) {
       final uri = Uri.tryParse(value);
@@ -190,7 +228,7 @@ class NasGatewayTransport {
       final response = await request.close().timeout(_timeout);
       final bytes = await response.fold<List<int>>(<int>[], (all, part) {
         if (all.length + part.length > 8192) {
-          throw const FormatException('NAS 网关响应超出长度限制');
+          throw const FormatException('网关响应超出长度限制');
         }
         return all..addAll(part);
       }).timeout(_timeout);
@@ -217,8 +255,7 @@ class NasGatewayTransport {
     // 这里只要求已填写地址与证书指纹。
     final baseUrl = config['url'] ?? '';
     if (baseUrl.isEmpty) {
-      throw const NasGatewayException(
-          'GATEWAY_NOT_CONFIGURED', '请先填写 NAS 网关地址');
+      throw const NasGatewayException('GATEWAY_NOT_CONFIGURED', '请先填写网关地址');
     }
     final uri = Uri.parse(baseUrl).resolve(path);
     final client = _httpClient(uri, config['certificatePin']!);
@@ -247,9 +284,9 @@ class NasGatewayTransport {
       if (response.statusCode != 200) {
         final code = decoded['error']?.toString() ?? 'SETUP_FAILED';
         final message = code == 'SERVICE_CREDENTIAL_REJECTED'
-            ? 'NAS 仍保留旧的手机授权，未能接受新服务凭据。请更新 NAS Gateway 后，在蓝牙连接状态下重试直接配置。'
+            ? '网关仍保留旧的手机授权，未能接受新服务凭据。请更新网关程序后，在蓝牙连接状态下重试直接配置。'
             : code == 'SETUP_WINDOW_INVALID_OR_EXPIRED'
-                ? 'NAS 配置窗口已过期，请重新点击直接配置。'
+                ? '网关配置窗口已过期，请重新点击直接配置。'
                 : '网关拒绝：$code';
         throw NasGatewayException(code, message);
       }
@@ -257,7 +294,7 @@ class NasGatewayTransport {
     } on NasGatewayException {
       rethrow;
     } catch (error) {
-      throw NasGatewayException('SETUP_UNAVAILABLE', '无法连接 NAS 网关：$error');
+      throw NasGatewayException('SETUP_UNAVAILABLE', '无法连接网关：$error');
     }
   }
 
@@ -266,8 +303,7 @@ class NasGatewayTransport {
     final config = await loadConfig();
     final baseUrl = config['url'] ?? '';
     if (baseUrl.isEmpty) {
-      throw const NasGatewayException(
-          'GATEWAY_NOT_CONFIGURED', '请先填写 NAS 网关地址');
+      throw const NasGatewayException('GATEWAY_NOT_CONFIGURED', '请先填写网关地址');
     }
     final uri =
         Uri.parse(baseUrl).resolve('/api/v1/devices/${binding.deviceId}/apps');
@@ -308,7 +344,7 @@ class NasGatewayTransport {
     if (!_isCurrentConfiguration(generation)) throw _configurationChanged();
     final baseUrl = config['url'] ?? '';
     if (baseUrl.isEmpty) {
-      throw const NasGatewayException('GATEWAY_NOT_CONFIGURED', '请先配置 NAS 网关');
+      throw const NasGatewayException('GATEWAY_NOT_CONFIGURED', '请先配置网关');
     }
     final uri =
         Uri.parse(baseUrl).resolve('/api/v1/devices/${binding.deviceId}/apps');
@@ -369,7 +405,7 @@ class NasGatewayTransport {
     if (!_isCurrentConfiguration(generation)) throw _configurationChanged();
     final baseUrl = config['url'] ?? '';
     if (baseUrl.isEmpty) {
-      throw const NasGatewayException('GATEWAY_NOT_CONFIGURED', '请先配置 NAS 网关');
+      throw const NasGatewayException('GATEWAY_NOT_CONFIGURED', '请先配置网关');
     }
     final uri = Uri.parse(baseUrl)
         .resolve('/api/v1/devices/${binding.deviceId}/apps/$appInstanceId');
@@ -410,7 +446,7 @@ class NasGatewayTransport {
       const {
         'ADMIN_REQUIRED': '当前 NAS Gateway 仍要求管理员权限，请更新 Gateway 后重试',
         'LAST_ADMIN_CANNOT_REVOKE': '当前 NAS Gateway 仍启用管理员限制，请更新 Gateway 后重试',
-        'CANNOT_REVOKE_SELF': '不能撤销当前手机自己的 NAS 授权',
+        'CANNOT_REVOKE_SELF': '不能撤销当前手机自己的网关授权',
         'APP_NOT_FOUND': '该手机授权已不存在或已被撤销',
         'INVALID_BEARER': '当前手机凭据已失效，请重新加入服务',
       }[code] ??
@@ -428,7 +464,7 @@ class NasGatewayTransport {
 
   /// 清除 Gateway 侧该设备的全部授权（服务凭据 + 所有手机凭据）。
   /// 设备侧清除服务授权后必须同步调用，否则旧 admin 会阻塞重新配置。
-  Future<bool> resetDeviceAuth(WifiBinding binding) async {
+  Future<bool> resetDeviceAuth(WifiBinding binding, {String? requestId}) async {
     final config = await loadConfig();
     final baseUrl = config['url'] ?? '';
     if (baseUrl.isEmpty) return false;
@@ -441,6 +477,9 @@ class NasGatewayTransport {
         ..contentType = ContentType.json
         ..set(HttpHeaders.authorizationHeader, 'Bearer ${binding.token}')
         ..set('X-App-Instance-Id', binding.tokenId);
+      if (requestId != null) {
+        request.headers.set('X-Reset-Request-Id', requestId);
+      }
       request.write('{}');
       final response = await request.close().timeout(_timeout);
       await response.drain<void>().timeout(_timeout);
@@ -451,9 +490,35 @@ class NasGatewayTransport {
     }
   }
 
+  /// true：重置已完成；false：尚无回执且当前凭据仍有效；null：结果不可确认。
+  Future<bool?> resetReceipt(WifiBinding binding, String requestId) async {
+    final config = await loadConfig();
+    final uri = Uri.parse(config['url'] ?? '').resolve(
+        '/api/v1/devices/${binding.deviceId}/reset-receipts/$requestId');
+    final client = _httpClient(uri, config['certificatePin'] ?? '');
+    try {
+      final request = await client.getUrl(uri).timeout(_timeout);
+      request.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer ${binding.token}')
+        ..set('X-App-Instance-Id', binding.tokenId);
+      final response = await request.close().timeout(_timeout);
+      final body = await utf8.decoder.bind(response).join().timeout(_timeout);
+      final decoded = jsonDecode(body);
+      if (decoded is! Map) return null;
+      if (response.statusCode == 200 && decoded['reset'] == true) return true;
+      if (response.statusCode == 404 &&
+          decoded['error'] == 'RESET_RECEIPT_NOT_FOUND') return false;
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 生成一次性配置窗口（5 分钟，单次使用）。
-  Future<Map<String, dynamic>> openSetupWindow() =>
-      _setupRequest('/api/v1/setup/windows');
+  Future<Map<String, dynamic>> openSetupWindow({String? setupSecret}) =>
+      _setupRequest('/api/v1/setup/windows', headers: {
+        if (setupSecret != null) 'x-mimivent-setup-secret': setupSecret,
+      });
 
   /// 用窗口密钥建立配置会话；窗口一旦消费即失效。
   Future<Map<String, dynamic>> createSetupSession({
@@ -524,13 +589,12 @@ class NasGatewayTransport {
     if (!RegExp(
             r'^/api/(status|settings|stats|stats/range|events)(\?[A-Za-z0-9_=&.-]{0,160})?$')
         .hasMatch(path)) {
-      throw const NasGatewayException('INVALID_PATH', 'NAS 查询路径无效');
+      throw const NasGatewayException('INVALID_PATH', '网关查询路径无效');
     }
     final config = await loadConfig();
     if (!_isCurrentConfiguration(generation)) throw _configurationChanged();
     if (config['enabled'] != 'true') {
-      throw const NasGatewayException(
-          'GATEWAY_DISABLED', 'NAS 网关未启用，请连接蓝牙读取设备');
+      throw const NasGatewayException('GATEWAY_DISABLED', '网关未启用，请连接蓝牙读取设备');
     }
     final uri = Uri.parse(config['url']!)
         .resolve('/api/v1/devices/${binding.deviceId}/query');
@@ -547,7 +611,7 @@ class NasGatewayTransport {
       final response = await request.close().timeout(queryTimeout);
       final bytes = await response.fold<List<int>>(<int>[], (all, part) {
         if (all.length + part.length > 8192) {
-          throw const FormatException('NAS 查询响应超出长度限制');
+          throw const FormatException('网关查询响应超出长度限制');
         }
         return all..addAll(part);
       }).timeout(queryTimeout);
@@ -556,12 +620,12 @@ class NasGatewayTransport {
       try {
         final decoded = jsonDecode(utf8.decode(bytes));
         if (decoded is! Map<String, dynamic>) {
-          throw const FormatException('NAS 查询响应格式无效');
+          throw const FormatException('网关查询响应格式无效');
         }
         envelope = decoded;
       } on FormatException {
         throw const NasGatewayException(
-            'GATEWAY_RESPONSE_INVALID', 'NAS 返回数据格式无效');
+            'GATEWAY_RESPONSE_INVALID', '网关返回数据格式无效');
       }
       if (response.statusCode != HttpStatus.ok) {
         final code = envelope['error']?.toString() ??
@@ -569,7 +633,7 @@ class NasGatewayTransport {
         if (code == 'SERVICE_CREDENTIAL_MISMATCH') {
           throw NasGatewayException(
             code,
-            '设备与 NAS 的服务授权不同步；请任一已加入手机连接蓝牙，在“设备网络与 NAS 控制”中重置服务授权并重新配置，其他手机随后需要重新加入',
+            '设备与网关的服务授权不同步；请任一已加入手机连接蓝牙，在“设备网络与网关控制”中重置服务授权并重新配置，其他手机随后需要重新加入',
           );
         }
         if (code == 'DEVICE_SERVICE_IDENTITY_UNAVAILABLE') {
@@ -578,14 +642,20 @@ class NasGatewayTransport {
             '设备未上报服务授权状态；请确认固件版本并刷新设备状态',
           );
         }
-        throw NasGatewayException(code, 'NAS 查询失败（$code）');
+        if (code == 'DEVICE_STATE_NOT_FRESH') {
+          throw NasGatewayException(
+            code,
+            '设备状态暂未同步到网关，请稍后刷新或检查设备联网状态',
+          );
+        }
+        throw NasGatewayException(code, '网关查询失败（$code）');
       }
       if (envelope['schemaVersion'] != 1 ||
           envelope['deviceId'] is! String ||
           envelope['statusCode'] is! int ||
           envelope['body'] is! Map<String, dynamic>) {
         throw const NasGatewayException(
-            'GATEWAY_RESPONSE_INVALID', 'NAS 返回数据格式无效');
+            'GATEWAY_RESPONSE_INVALID', '网关返回数据格式无效');
       }
       validateGatewayReadDeviceId(envelope, binding.deviceId);
       final statusCode = envelope['statusCode'] as int;
@@ -596,7 +666,7 @@ class NasGatewayTransport {
             code == 'BINDING_INVALID') {
           throw const NasGatewayException(
             'SERVICE_CREDENTIAL_MISMATCH',
-            '设备拒绝 NAS 服务凭据；请任一已加入手机连接蓝牙重置服务授权并重新配置，其他手机随后需要重新加入',
+            '设备拒绝 网关服务凭据；请任一已加入手机连接蓝牙重置服务授权并重新配置，其他手机随后需要重新加入',
           );
         }
         throw NasGatewayException(code, '设备查询失败（$code）');
@@ -607,20 +677,18 @@ class NasGatewayTransport {
     } catch (error) {
       if (!_isCurrentConfiguration(generation)) throw _configurationChanged();
       if (error is SocketException) {
-        throw const NasGatewayException(
-            'GATEWAY_UNAVAILABLE', 'NAS 网关不可达，请连接蓝牙');
+        throw const NasGatewayException('GATEWAY_UNAVAILABLE', '网关不可达，请连接蓝牙');
       }
       if (error is HandshakeException) {
         throw const NasGatewayException(
-            'GATEWAY_CERTIFICATE_INVALID', 'NAS 证书指纹不匹配');
+            'GATEWAY_CERTIFICATE_INVALID', '网关证书指纹不匹配');
       }
       if (error is TimeoutException) {
         throw const NasGatewayException(
-            'GATEWAY_QUERY_TIMEOUT', 'NAS 查询超时，请连接蓝牙重试');
+            'GATEWAY_QUERY_TIMEOUT', '网关查询超时，请连接蓝牙重试');
       }
       if (error is HttpException) {
-        throw const NasGatewayException(
-            'GATEWAY_UNAVAILABLE', 'NAS 网关不可达，请连接蓝牙');
+        throw const NasGatewayException('GATEWAY_UNAVAILABLE', '网关不可达，请连接蓝牙');
       }
       rethrow;
     }
@@ -644,14 +712,14 @@ class NasGatewayTransport {
       final response = await request.close().timeout(_timeout);
       final bytes = await response.fold<List<int>>(<int>[], (all, part) {
         if (all.length + part.length > 4096) {
-          throw const FormatException('NAS 结果响应超出长度限制');
+          throw const FormatException('网关结果响应超出长度限制');
         }
         return all..addAll(part);
       }).timeout(_timeout);
       if (!_isCurrentConfiguration(generation)) return null;
       final body = jsonDecode(utf8.decode(bytes));
       if (body is! Map<String, dynamic>) {
-        throw const FormatException('NAS 结果响应格式无效');
+        throw const FormatException('网关结果响应格式无效');
       }
       if (response.statusCode != HttpStatus.ok) {
         // 保留 HTTP 状态和网关错误码；404 UNKNOWN 与网络不可达不能混为一谈。
@@ -720,7 +788,7 @@ class NasGatewayTransport {
       final response = await request.close().timeout(_controlResponseTimeout);
       final bytes = await response.fold<List<int>>(<int>[], (all, part) {
         if (all.length + part.length > 4096) {
-          throw const FormatException('NAS 网关响应超出长度限制');
+          throw const FormatException('网关响应超出长度限制');
         }
         return all..addAll(part);
       }).timeout(_controlResponseTimeout);
@@ -735,25 +803,32 @@ class NasGatewayTransport {
         } on FormatException {
           // 无法解析网关响应时保守保留 unknown，避免生成第二个控制请求。
         }
+        final errorCode = gatewayBody['error']?.toString() ??
+            'NAS_GATEWAY_HTTP_${response.statusCode}';
         final published = gatewayBody['commandPublished'];
+        final isConflict = errorCode == 'REQUEST_ID_CONFLICT';
+        // REQUEST_ID_CONFLICT 时无论是否带 commandPublished:false，都必须保护原 requestId；
+        // 5xx（含旧版 DEVICE_OFFLINE）若缺少明确 commandPublished:false 也保持未知。
+        final unknown = isConflict ||
+            published == true ||
+            (published != false && response.statusCode >= 500);
+        final outcomeKnown =
+            !unknown && (published == false || response.statusCode < 500);
         return NasGatewayHttpResult(
             response.statusCode,
             {
               ...gatewayBody,
-              'error': gatewayBody['error'] ??
-                  'NAS_GATEWAY_HTTP_${response.statusCode}',
+              'error': errorCode,
               'gatewayHttpStatus': response.statusCode,
-              'resultUnknown': published == true ||
-                  (published != false && response.statusCode >= 500),
+              'resultUnknown': unknown,
             },
-            commandOutcomeKnown: published == false ||
-                (response.statusCode < 500 && published != true));
+            commandOutcomeKnown: outcomeKnown);
       }
       final decoded = jsonDecode(utf8.decode(bytes));
       if (decoded is! Map<String, dynamic> ||
           decoded['requestId'] != requestId ||
           decoded['httpStatus'] is! int) {
-        throw const FormatException('NAS 网关响应格式无效');
+        throw const FormatException('网关响应格式无效');
       }
       final statusCode = decoded['httpStatus'] as int;
       final payload = decoded['body'];

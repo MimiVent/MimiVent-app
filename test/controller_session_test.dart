@@ -13,6 +13,7 @@ import 'package:mimivent_app/ble/mimivent_ble_manager.dart';
 import 'package:mimivent_app/ble/ble_request_queue.dart';
 import 'package:mimivent_app/features/control/control_operation.dart';
 import 'package:mimivent_app/features/local_network/nas_gateway_transport.dart';
+import 'package:mimivent_app/features/local_network/nas_pending_request_store.dart';
 import 'package:mimivent_app/features/local_network/wifi_binding.dart';
 import 'package:mimivent_app/features/local_network/nas_gateway_models.dart';
 
@@ -20,6 +21,23 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('离线查看时成功连接 MQTT 后退出离线模式', () async {
+    final controller = MimiVentController(
+      bleManager: _FakeBleManager(),
+      deviceRepository: _FakeRepository(),
+      nasGatewayTransport: _FakeNasGateway(),
+    );
+    addTearDown(controller.dispose);
+    await controller.enterOfflineViewing();
+    expect(controller.offlineViewing, isTrue);
+    await controller.activateNasMqtt(_binding());
+    expect(controller.offlineViewing, isFalse);
+    expect(controller.nasMqttActive, isTrue);
+    await Future<void>.delayed(Duration.zero);
+    expect((await SharedPreferences.getInstance())
+        .getBool('mimivent.offline_viewing'), isFalse);
+  });
 
   test('NAS 环境切换同时更新设置和状态，旧缓存不回退环境', () async {
     final gateway = _FakeNasGateway();
@@ -712,6 +730,68 @@ void main() {
     expect(fresh, isA<BleRequestSucceeded<String>>());
     expect((fresh as BleRequestSucceeded<String>).value, 'fresh');
     expect(sent, 2);
+  });
+
+  test('乐观更新在确定未发送时立即回滚旧状态，结果未知时保留待核对而不误回滚', () async {
+    final gateway = _FakeNasGateway();
+    final controller = MimiVentController(
+        bleManager: _FakeBleManager(),
+        deviceRepository: _FakeRepository(),
+        nasGatewayTransport: gateway);
+    addTearDown(controller.dispose);
+    await controller.activateNasMqtt(_binding());
+    expect(controller.status?.mode, 'auto');
+    expect(controller.status?.fan, isFalse);
+
+    // 1) 明确未发送（DEVICE_OFFLINE + commandPublished: false），即使刷新快照暂未完成也必须先恢复旧状态
+    gateway.pendingRead = Completer<NasGatewayHttpResult?>();
+    gateway.writeResult = const NasGatewayHttpResult(
+        503,
+        {
+          'error': 'DEVICE_OFFLINE',
+          'commandPublished': false,
+          'resultUnknown': false,
+          'message': '设备离线',
+        },
+        commandOutcomeKnown: true);
+    await expectLater(controller.exhaust(), throwsStateError);
+    expect(controller.hasPendingNasMqttRequest, isFalse);
+    expect(controller.status?.mode, 'auto');
+    expect(controller.status?.fan, isFalse);
+
+    // 2) 结果未知（504 resultUnknown）时保留待确认，不得当作未发生悄悄清掉 pending；新请求写入 path 与摘要
+    gateway.pendingRead = null;
+    gateway.writeResult = const NasGatewayHttpResult(
+        504,
+        {
+          'error': 'GATEWAY_RESULT_UNKNOWN',
+          'resultUnknown': true,
+          'commandPublished': true,
+        },
+        commandOutcomeKnown: false);
+    await expectLater(controller.exhaust(), throwsStateError);
+    expect(controller.hasPendingNasMqttRequest, isTrue);
+    final prefs = await SharedPreferences.getInstance();
+    expect(NasPendingRequestStore.readPath(prefs, _binding()), '/api/timed');
+    expect(NasPendingRequestStore.readDigest(prefs, _binding()), isNotNull);
+
+    // 3) 失败后刷新必须在 _endPending() 递增 revision 之后发起，不能被 _nasSnapshotRevision 丢弃
+    final delayedRead = Completer<NasGatewayHttpResult?>();
+    gateway.pendingRead = delayedRead;
+    gateway.state = {..._gatewayState(), 'mode': 'timed_off', 'fan': false};
+    gateway.writeResult = const NasGatewayHttpResult(
+        503,
+        {
+          'error': 'DEVICE_STATE_UNCONFIRMED',
+          'commandPublished': false,
+          'resultUnknown': false,
+        },
+        commandOutcomeKnown: true);
+    await expectLater(controller.exhaust(), throwsStateError);
+    delayedRead.complete(NasGatewayHttpResult(200, gateway.state));
+    await Future<void>.delayed(Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.status?.mode, 'timed_off');
   });
 }
 

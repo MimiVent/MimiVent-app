@@ -266,9 +266,9 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
             setState(() {
               _nasMqttReady = true;
               _bindingNotice =
-                  '配网成功，NAS MQTT 已连接；已自动读取设备状态：风机${fanRunning ? '运行中' : '已停止'}。';
+                  '配网成功，MQTT 网关已连接；已自动读取设备状态：风机${fanRunning ? '运行中' : '已停止'}。';
             });
-            TopToast.show(context, 'NAS MQTT 配网成功，设备状态已自动更新');
+            TopToast.show(context, 'MQTT 网关配网成功，设备状态已自动更新');
           }
           return true;
         }

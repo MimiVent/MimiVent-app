@@ -101,6 +101,37 @@ class _Store extends WifiBindingStore {
 }
 
 class _Gateway extends NasGatewayTransport {
+  bool denyAppList = false;
+  bool failResetOnce = false;
+  bool? receipt = false;
+  int resetCalls = 0;
+
+  @override
+  Future<Map<String, String>> loadConfig() async =>
+      {'url': 'https://gateway', 'certificatePin': 'a' * 64};
+
+  @override
+  Future<bool?> resetReceipt(WifiBinding binding, String requestId) async =>
+      receipt;
+
+  @override
+  Future<Map<String, dynamic>> listApps(WifiBinding binding) async {
+    if (denyAppList) {
+      throw const NasGatewayException('AUTH_REQUIRED', '授权失效');
+    }
+    return {};
+  }
+
+  @override
+  Future<bool> resetDeviceAuth(WifiBinding binding, {String? requestId}) async {
+    resetCalls++;
+    if (failResetOnce) {
+      failResetOnce = false;
+      return false;
+    }
+    return true;
+  }
+
   String? savedCredential;
   String? savedToken;
   bool completed = false;
@@ -110,9 +141,10 @@ class _Gateway extends NasGatewayTransport {
   int beginCalls = 0;
   bool failCompleteOnce = false;
   bool missingStagedOnce = false;
+  bool failResumeInvalid = false;
 
   @override
-  Future<Map<String, dynamic>> openSetupWindow() async {
+  Future<Map<String, dynamic>> openSetupWindow({String? setupSecret}) async {
     openCalls++;
     return {
       'setupId': _setupId,
@@ -137,12 +169,16 @@ class _Gateway extends NasGatewayTransport {
   Future<Map<String, dynamic>> resumeSetupSession({
     required String setupId,
     required String sessionToken,
-  }) async =>
-      {
-        'setupId': setupId,
-        'sessionToken': sessionToken,
-        'stage': 'pending_device'
-      };
+  }) async {
+    if (failResumeInvalid) {
+      throw const NasGatewayException('SETUP_SESSION_INVALID', '会话已作废');
+    }
+    return {
+      'setupId': setupId,
+      'sessionToken': sessionToken,
+      'stage': 'pending_device'
+    };
+  }
 
   @override
   Future<Map<String, dynamic>> saveServiceCredential({
@@ -207,6 +243,140 @@ class _Controller extends WifiBindingController {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('网关授权失效时重置不会清除设备授权', () async {
+    final ble = _Ble();
+    final store = _Store()
+      ..records = [
+        WifiBinding(
+          deviceId: _deviceId,
+          tokenId: _appInstanceId,
+          token: _appToken,
+          pin: '',
+          host: '',
+          clientId: 'gateway',
+          state: 'active',
+        )
+      ];
+    final controller = _Controller(ble, store, _Gateway()..denyAppList = true);
+    await controller.load();
+    await controller.resetDeviceServiceAuthorization();
+    expect(controller.error, isNotNull);
+    expect(ble.requests.any((request) => request['op'] == 'wifi.service.clear'),
+        isFalse);
+    controller.dispose();
+  });
+
+  test('网关不支持回执或不可达时不清除设备授权', () async {
+    final ble = _Ble();
+    final store = _Store()
+      ..records = [
+        WifiBinding(
+          deviceId: _deviceId,
+          tokenId: _appInstanceId,
+          token: _appToken,
+          pin: '',
+          host: '',
+          clientId: 'gateway',
+          state: 'active',
+        )
+      ];
+    final controller = _Controller(ble, store, _Gateway()..receipt = null);
+    await controller.load();
+    await controller.resetDeviceServiceAuthorization();
+    expect(controller.error, contains('无法确认'));
+    expect(ble.requests.any((r) => r['op'] == 'wifi.service.clear'), isFalse);
+    controller.dispose();
+  });
+
+  test('设备已清除而网关暂时不可用时保留凭据并可重试', () async {
+    final ble = _Ble();
+    final store = _Store()
+      ..records = [
+        WifiBinding(
+          deviceId: _deviceId,
+          tokenId: _appInstanceId,
+          token: _appToken,
+          pin: '',
+          host: '',
+          clientId: 'gateway',
+          state: 'active',
+        )
+      ];
+    final gateway = _Gateway()..failResetOnce = true;
+    final controller = _Controller(ble, store, gateway);
+    await controller.load();
+    await controller.resetDeviceServiceAuthorization();
+    expect(controller.error, contains('尚未确认'));
+    expect(store.records, hasLength(1));
+    await controller.resetDeviceServiceAuthorization();
+    expect(controller.error, isNull);
+    expect(gateway.resetCalls, 2);
+    expect(store.records, isEmpty);
+    controller.dispose();
+  });
+
+  test('重置回执丢失后查询到完成，清理本机记录且不重复清设备', () async {
+    final ble = _Ble();
+    final store = _Store()
+      ..records = [
+        WifiBinding(
+          deviceId: _deviceId,
+          tokenId: _appInstanceId,
+          token: _appToken,
+          pin: '',
+          host: '',
+          clientId: 'gateway',
+          state: 'active',
+        )
+      ];
+    final gateway = _Gateway()..failResetOnce = true;
+    final controller = _Controller(ble, store, gateway);
+    await controller.load();
+    await controller.resetDeviceServiceAuthorization();
+    controller.dispose();
+    gateway.denyAppList = true;
+    gateway.receipt = true;
+    final resumed = _Controller(ble, store, gateway);
+    await resumed.load();
+    await resumed.resetDeviceServiceAuthorization();
+    expect(resumed.error, isNull);
+    expect(store.records, isEmpty);
+    expect(gateway.resetCalls, 1);
+    expect(ble.requests.where((r) => r['op'] == 'wifi.service.clear'),
+        hasLength(1));
+    resumed.dispose();
+  });
+
+  test('重试时设备已换服务授权，不清除新的授权', () async {
+    final ble = _Ble()
+      ..activated = true
+      ..confirmed = true
+      ..activeCredential = _oldCredentialId;
+    final store = _Store()
+      ..records = [
+        WifiBinding(
+          deviceId: _deviceId,
+          tokenId: _appInstanceId,
+          token: _appToken,
+          pin: '',
+          host: '',
+          clientId: 'gateway',
+          state: 'active',
+        )
+      ];
+    final gateway = _Gateway()..failResetOnce = true;
+    final controller = _Controller(ble, store, gateway);
+    await controller.load();
+    await controller.resetDeviceServiceAuthorization();
+    ble.activeCredential = _credentialId;
+    await controller.resetDeviceServiceAuthorization();
+    expect(controller.error, contains('设备授权已变化'));
+    expect(ble.requests.where((r) => r['op'] == 'wifi.service.clear'),
+        hasLength(1));
+    expect(gateway.resetCalls, 1);
+    controller.dispose();
+  });
 
   test('加载多个手机凭据时保留不同的设备和 App 实例', () async {
     final store = _Store()
@@ -408,5 +578,84 @@ void main() {
     expect(controller.error, contains('本机没有访问凭据'));
     expect(gateway.completed, isFalse);
     controller.dispose();
+  });
+
+  test('SETUP_SESSION_INVALID 时按蓝牙状态核验：已确认授权不静默清除，未确认候选仅取消候选', () async {
+    // 1) 设备已激活并确认新授权：绝不静默 clear/cancel，保留断点并明确提示
+    final activeBle = _Ble()
+      ..activated = true
+      ..confirmed = true
+      ..activeCredential = _credentialId;
+    final store = _Store();
+    store.pending[_deviceId] = {
+      'deviceId': _deviceId,
+      'setupId': _setupId,
+      'sessionToken': _sessionToken,
+      'appInstanceId': _appInstanceId,
+      'transactionId': _setupId,
+      'serviceId': _serviceId,
+      'credentialId': _credentialId,
+      'serviceToken': _serviceToken,
+      'stage': 'device_confirmed',
+    };
+    final gateway = _Gateway()..failResumeInvalid = true;
+    final activeCtrl = _Controller(activeBle, store, gateway);
+    await activeCtrl.bind();
+    expect(activeCtrl.error, contains('已存在有效服务授权'));
+    expect(activeBle.requests.map((r) => r['op']),
+        isNot(contains('wifi.service.clear')));
+    expect(activeBle.requests.map((r) => r['op']),
+        isNot(contains('wifi.service.cancel')));
+    expect(store.pending, contains(_deviceId));
+    activeCtrl.dispose();
+
+    // 2) 设备仅保留未确认候选：仅调用 wifi.service.cancel 并清理失效断点
+    final candBle = _Ble()..activated = true;
+    final candStore = _Store();
+    candStore.pending[_deviceId] = {
+      'deviceId': _deviceId,
+      'setupId': _setupId,
+      'sessionToken': _sessionToken,
+      'appInstanceId': _appInstanceId,
+      'transactionId': _setupId,
+      'serviceId': _serviceId,
+      'credentialId': _credentialId,
+      'serviceToken': _serviceToken,
+      'stage': 'device_activated',
+    };
+    final candCtrl = _Controller(candBle, candStore, gateway);
+    await candCtrl.bind();
+    expect(candCtrl.error, contains('取消未确认候选'));
+    expect(
+        candBle.requests.map((r) => r['op']), contains('wifi.service.cancel'));
+    expect(candBle.requests.map((r) => r['op']),
+        isNot(contains('wifi.service.clear')));
+    expect(candStore.pending, isEmpty);
+    candCtrl.dispose();
+
+    // 3) 设备存在另一个有效 active 授权且无候选事务：不能盲目清掉恢复断点
+    final otherActiveBle = _Ble()
+      ..activated = true
+      ..confirmed = true
+      ..activeCredential = _oldCredentialId;
+    final otherStore = _Store();
+    otherStore.pending[_deviceId] = {
+      'deviceId': _deviceId,
+      'setupId': _setupId,
+      'sessionToken': _sessionToken,
+      'appInstanceId': _appInstanceId,
+      'transactionId': _setupId,
+      'serviceId': _serviceId,
+      'credentialId': _credentialId,
+      'serviceToken': _serviceToken,
+      'stage': 'session',
+    };
+    final otherCtrl = _Controller(otherActiveBle, otherStore, gateway);
+    await otherCtrl.bind();
+    expect(otherCtrl.error, contains('已存在有效服务授权'));
+    expect(otherStore.pending, contains(_deviceId));
+    expect(otherActiveBle.requests.map((r) => r['op']),
+        isNot(contains('wifi.service.clear')));
+    otherCtrl.dispose();
   });
 }

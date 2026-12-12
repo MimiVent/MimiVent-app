@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mimivent_app/ble/mimivent_ble_manager.dart';
 import 'package:mimivent_app/features/local_network/nas_gateway_transport.dart';
+import 'package:mimivent_app/features/local_network/nas_pending_request_store.dart';
 import 'package:mimivent_app/features/local_network/wifi_binding.dart';
 import 'package:mimivent_app/features/local_network/wifi_binding_controller.dart';
 import 'package:mimivent_app/features/local_network/nas_gateway_models.dart';
@@ -15,6 +16,7 @@ class _Gateway extends NasGatewayTransport {
   bool unknown = false;
   bool unavailable = false;
   String rejectionCode = 'PIR_HIGH';
+  Map<String, dynamic>? rejectionBody;
   NasGatewayHttpResult? queryResult;
   @override
   Future<NasGatewayHttpResult?> queryRequest(
@@ -35,7 +37,10 @@ class _Gateway extends NasGatewayTransport {
     }
     if (unavailable) return null;
     return NasGatewayHttpResult(
-        code, code == 200 ? {'ok': true} : {'error': rejectionCode});
+        code,
+        code == 200
+            ? {'ok': true}
+            : {'error': rejectionCode, ...?rejectionBody});
   }
 }
 
@@ -104,6 +109,26 @@ void main() {
     await controller.control('/api/timed', 'mode=on');
     expect(controller.error, isNotNull);
     expect(controller.controlNotice, isNull);
+  });
+
+  test('设备离线拒绝会显示网关说明并清理未发送的 pending', () async {
+    final gateway = _Gateway()
+      ..code = 503
+      ..rejectionCode = 'DEVICE_OFFLINE'
+      ..rejectionBody = {
+        'commandPublished': false,
+        'message': '设备已离线 95 秒，请检查设备电源与网络',
+      };
+    final preferences = await SharedPreferences.getInstance();
+    final controller = _Controller(gateway)..selected = binding;
+    addTearDown(controller.dispose);
+
+    await controller.control('/api/timed', 'mode=on');
+
+    expect(controller.error, '设备已离线 95 秒，请检查设备电源与网络');
+    expect(controller.error, isNot(contains('待确认')));
+    expect(
+        preferences.getString('wifi.pendingControl.device.token-id'), isNull);
   });
 
   test('普通读取失败继续报告读取错误，不冒充控制成功', () async {
@@ -287,5 +312,45 @@ void main() {
     expect(gateway.writes, 1);
     expect(gateway.lastPath, '/api/settings');
     expect(controller.settings?['manualExhaustMs'], 240000);
+  });
+
+  test('旧网关 DEVICE_OFFLINE 缺少 commandPublished:false 时保守保留 pending', () async {
+    final gateway = _Gateway()
+      ..code = 503
+      ..rejectionCode = 'DEVICE_OFFLINE'
+      ..rejectionBody = {'message': '设备已离线 95 秒'};
+    final preferences = await SharedPreferences.getInstance();
+    final controller = _Controller(gateway)..selected = binding;
+    addTearDown(controller.dispose);
+
+    await controller.control('/api/timed', 'mode=on');
+
+    expect(controller.hasPendingControl, isTrue);
+    expect(
+        preferences.getString('wifi.pendingControl.device.token-id'), isNotNull);
+  });
+
+  test('409 REQUEST_ID_CONFLICT 不允许清理原 pending 且 NasPendingRequestStore 记录 path 与摘要', () async {
+    final preferences = await SharedPreferences.getInstance();
+    await NasPendingRequestStore.save(preferences, binding, 'req-1',
+        path: '/api/timed', body: 'mode=on');
+    expect(NasPendingRequestStore.readPath(preferences, binding), '/api/timed');
+    expect(NasPendingRequestStore.readDigest(preferences, binding),
+        NasPendingRequestStore.computeDigest('/api/timed', 'mode=on'));
+    await NasPendingRequestStore.clear(preferences, binding);
+    expect(NasPendingRequestStore.readPath(preferences, binding), isNull);
+    expect(NasPendingRequestStore.readDigest(preferences, binding), isNull);
+
+    final gateway = _Gateway()
+      ..code = 409
+      ..rejectionCode = 'REQUEST_ID_CONFLICT';
+    final controller = _Controller(gateway)..selected = binding;
+    addTearDown(controller.dispose);
+
+    await controller.control('/api/timed', 'mode=on');
+
+    expect(controller.hasPendingControl, isTrue);
+    expect(
+        preferences.getString('wifi.pendingControl.device.token-id'), isNotNull);
   });
 }

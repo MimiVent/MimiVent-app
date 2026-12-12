@@ -167,6 +167,65 @@ void main() {
     transport.dispose();
     configurationTransport.dispose();
   });
+
+  test('REQUEST_ID_CONFLICT 即使携带 commandPublished:false 也必须保留未知并保护原 requestId',
+      () async {
+    SharedPreferences.setMockInitialValues({
+      'mimivent.nas_gateway.enabled.v1': true,
+      'mimivent.nas_gateway.url.v1': 'https://192.168.2.65:8444',
+      'mimivent.nas_gateway.cert_pin.v1': 'a' * 64,
+    });
+    final conflictResp = Completer<HttpClientResponse>();
+    final transport = NasGatewayTransport(
+        httpClientFactory: () => _FakeHttpClient(conflictResp));
+    final future = transport.tryWrite(
+      _binding(),
+      path: '/api/timed',
+      body: 'mode=off',
+      requestId: 'req-conflict',
+    );
+    conflictResp.complete(_FakeHttpClientResponse(
+      409,
+      utf8.encode(jsonEncode({
+        'error': 'REQUEST_ID_CONFLICT',
+        'commandPublished': false,
+      })),
+    ));
+    final result = await future;
+    expect(result?.statusCode, 409);
+    expect(result?.body['resultUnknown'], isTrue);
+    expect(result?.commandOutcomeKnown, isFalse);
+    transport.dispose();
+  });
+
+  test('DEVICE_STATE_UNCONFIRMED 且 commandPublished:false 时确认未发送', () async {
+    SharedPreferences.setMockInitialValues({
+      'mimivent.nas_gateway.enabled.v1': true,
+      'mimivent.nas_gateway.url.v1': 'https://192.168.2.65:8444',
+      'mimivent.nas_gateway.cert_pin.v1': 'a' * 64,
+    });
+    final resp = Completer<HttpClientResponse>();
+    final transport =
+        NasGatewayTransport(httpClientFactory: () => _FakeHttpClient(resp));
+    final future = transport.tryWrite(
+      _binding(),
+      path: '/api/timed',
+      body: 'mode=on',
+      requestId: 'req-unconfirmed',
+    );
+    resp.complete(_FakeHttpClientResponse(
+      503,
+      utf8.encode(jsonEncode({
+        'error': 'DEVICE_STATE_UNCONFIRMED',
+        'commandPublished': false,
+      })),
+    ));
+    final result = await future;
+    expect(result?.statusCode, 503);
+    expect(result?.body['resultUnknown'], isFalse);
+    expect(result?.commandOutcomeKnown, isTrue);
+    transport.dispose();
+  });
 }
 
 WifiBinding _binding() => WifiBinding(

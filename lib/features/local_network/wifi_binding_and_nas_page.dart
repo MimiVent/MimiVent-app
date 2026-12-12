@@ -146,7 +146,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
     } catch (error) {
       failure = error;
       // 网关旧版可能没有手机管理响应字段；用已验证的状态接口兜底，
-      // 避免用户必须手动点“验证 NAS”才能解锁分享入口。
+      // 避免用户必须手动点“验证网关”才能解锁分享入口。
       try {
         stateResult = await controller.gatewayTransport.tryReadState(target);
       } catch (_) {
@@ -174,19 +174,19 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
       _gatewayAccessValid = valid;
       _gatewayAccessRejected = rejected;
       _gatewayAccessMessage = valid
-          ? 'NAS 授权已验证'
+          ? '网关授权已验证'
           : rejected
-              ? '此手机的 NAS 授权已清除或失效，请先重新加入/绑定'
-              : '暂时无法验证 NAS 授权，可检查网关后重试';
+              ? '此手机的 网关授权已清除或失效，请先重新加入/绑定'
+              : '暂时无法验证 网关授权，可检查网关后重试';
     });
     if (showFeedback) {
       TopToast.show(
         context,
         valid
-            ? 'NAS 授权有效'
+            ? '网关授权有效'
             : rejected
-                ? 'NAS 网关拒绝此手机：授权无效'
-                : 'NAS 网关暂不可达，请检查网络后重试',
+                ? '网关拒绝此手机：授权无效'
+                : '网关暂不可达，请检查网络后重试',
       );
     }
   }
@@ -201,16 +201,27 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
         result?.body['appInstanceId'] == binding.tokenId &&
         result?.body['bindingState'] == 'active';
     final rejected = result?.statusCode == 401 || result?.statusCode == 403;
+    Map<String, dynamic>? refreshedMqttStatus;
+    if (valid && widget.ble.isConnected) {
+      try {
+        refreshedMqttStatus = await controller.request('wifi.mqtt.status');
+      } catch (_) {
+        // 网关读取已成功，BLE 状态可在下次连接时刷新。
+      }
+      if (!mounted || generation != _gatewayAccessGeneration) return;
+    }
     setState(() {
       _gatewayAccessChecking = false;
+      if (refreshedMqttStatus != null) mqttStatus = refreshedMqttStatus;
       if (valid) {
         _gatewayAccessValid = true;
         _gatewayAccessRejected = false;
-        _gatewayAccessMessage = 'NAS 授权和设备状态均可用';
+        _gatewayAccessMessage = '网关授权和设备状态均可用';
+        controller.error = null;
       } else if (rejected) {
         _gatewayAccessValid = false;
         _gatewayAccessRejected = true;
-        _gatewayAccessMessage = '此手机的 NAS 授权已清除或失效，请先重新加入/绑定';
+        _gatewayAccessMessage = '此手机的 网关授权已清除或失效，请先重新加入/绑定';
       } else {
         _gatewayAccessMessage = '网关已授权，但当前没有可用的设备状态；请检查设备 MQTT 连接';
       }
@@ -220,10 +231,10 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
     TopToast.show(
       context,
       valid
-          ? 'NAS 已连接，设备状态已读取'
+          ? '网关已连接，设备状态已读取'
           : rejected
-              ? 'NAS 网关拒绝此手机：授权无效'
-              : 'NAS 授权有效，但暂时没有设备状态',
+              ? '网关拒绝此手机：授权无效'
+              : '网关授权有效，但暂时没有设备状态',
     );
   }
 
@@ -252,7 +263,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
   Future<void> manageClients() async {
     final binding = controller.selected;
     if (binding == null) {
-      TopToast.show(context, '请先选择已加入 NAS 服务的设备');
+      TopToast.show(context, '请先选择已加入 网关服务的设备');
       return;
     }
     setState(() => _managingApps = true);
@@ -314,14 +325,14 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
       ),
     );
     if (!mounted || target == null) return;
-    if (!await confirm('撤销此手机授权', '该手机将无法继续使用 NAS 控制和同步；其他手机不受影响。') ||
+    if (!await confirm('撤销此手机授权', '该手机将无法继续使用 网关控制和同步；其他手机不受影响。') ||
         !mounted) {
       return;
     }
     setState(() => _managingApps = true);
     try {
       await controller.gatewayTransport.revokeApp(binding, target);
-      if (mounted) TopToast.show(context, '已撤销该手机的 NAS 访问权限');
+      if (mounted) TopToast.show(context, '已撤销该手机的 网关访问权限');
     } catch (error) {
       if (mounted) TopToast.show(context, '$error');
     } finally {
@@ -405,7 +416,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
         return;
       }
       if (port == null || port < 1 || port > 65535) {
-        fail('NAS 网关端口须为 1–65535 的数字');
+        fail('网关端口须为 1–65535 的数字');
         return;
       }
       if (normalizedPin != null &&
@@ -431,7 +442,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
-          title: const Text('NAS 本地网关'),
+          title: const Text('网关地址与证书'),
           content: SingleChildScrollView(
             child: Column(mainAxisSize: MainAxisSize.min, children: [
               TextField(
@@ -439,11 +450,11 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
                 maxLines: 3,
                 minLines: 1,
                 decoration: const InputDecoration(
-                  labelText: '粘贴 NAS 配置（推荐）',
+                  labelText: '粘贴网关配置（推荐）',
                   hintText:
                       'mimivent://nas?host=192.168.1.20&gwPort=8444&pin=<64位指纹>',
                   helperText:
-                      '粘贴连接串，或只粘贴 NAS_IP / NAS_GW_PORT / NAS_CERT_SHA256 行；不要粘贴完整 .env（含密码）。',
+                      '支持 mimivent://nas 或 mimivent://remote 配置串；请勿粘贴含密码的完整 .env。',
                 ),
                 autocorrect: false,
                 textCapitalization: TextCapitalization.none,
@@ -488,7 +499,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('启用 NAS 控制'),
+                title: const Text('启用 网关控制'),
                 subtitle: const Text('网关不可达时会提示切换蓝牙，不会自动改走设备直连'),
                 value: enabled,
                 onChanged: (value) => setDialogState(() => enabled = value),
@@ -526,7 +537,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
         gatewayConfig = await controller.gatewayTransport.loadConfig();
         if (mounted) setState(() {});
         if (mounted) {
-          TopToast.show(context, 'NAS 网关设置已保存');
+          TopToast.show(context, '网关设置已保存');
         }
       } on FormatException catch (error) {
         if (mounted) {
@@ -560,7 +571,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
     final baseUrl = config['url'] ?? '';
     final pin = config['certificatePin'] ?? '';
     if (baseUrl.isEmpty) {
-      TopToast.show(context, '请先设置并保存 NAS 网关地址');
+      TopToast.show(context, '请先设置并保存 网关地址');
       return;
     }
     debugPrint(
@@ -674,8 +685,8 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
             _gatewayAccessValid = false;
             _gatewayAccessRejected = error.code == 'AUTH_REQUIRED';
             _gatewayAccessMessage = error.code == 'AUTH_REQUIRED'
-                ? '此手机的 NAS 授权已清除或失效，请先重新加入/绑定'
-                : 'NAS 网关仍启用了旧版管理员限制，请更新 Gateway 后重试';
+                ? '此手机的 网关授权已清除或失效，请先重新加入/绑定'
+                : '网关仍启用了旧版管理员限制，请更新 Gateway 后重试';
           });
         }
       }
@@ -805,8 +816,10 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
     if (!mounted || config == null) return;
     final canConfigureDevice = widget.ble.isConnected;
     final accepted = await confirm(
-      canConfigureDevice ? '导入 NAS 配置' : '保存 NAS 网关配置',
-      'NAS：${config.host}\n网关端口：${config.gatewayPort}\nMQTT 端口：${config.mqttPort}\n\n${canConfigureDevice ? '将启用 NAS 网关，通过蓝牙配置设备 MQTT，并确认或恢复此手机的设备绑定。之后会自动检查 Broker 连接和 NAS 实时状态。密码不会写入本地存储。' : '当前未连接设备蓝牙，将先保存网关地址与证书指纹。接受后 MQTT 配置仅暂存于当前页面内存，连接蓝牙后可直接重试，无需重新扫码；退出页面即清除。'}',
+      canConfigureDevice
+          ? (config.serviceType == 'remote' ? '导入远程服务配置' : '导入 NAS 配置')
+          : (config.serviceType == 'remote' ? '保存远程网关配置' : '保存 网关配置'),
+      '${config.serviceType == 'remote' ? '远程网关' : 'NAS'}：${config.host}\nMQTT Broker：${config.mqttHost ?? config.host}:${config.mqttPort}${config.mqttTls ? '（TLS）' : ''}\n网关端口：${config.gatewayPort}\n\n${canConfigureDevice ? '将保存 Gateway 地址，并通过蓝牙配置设备 MQTT、确认或恢复此手机的设备绑定。连接和状态验证完成后可切换 MQTT 控制。密码不会写入本地存储。' : '当前未连接设备蓝牙，将先保存网关地址与证书指纹。接受后 MQTT 配置仅暂存于当前页面内存，连接蓝牙后可直接重试；退出页面即清除。'}',
       confirmLabel: canConfigureDevice ? '导入并配置设备' : '仅保存网关',
     );
     if (!mounted || !accepted) return;
@@ -820,10 +833,10 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
       );
       gatewayConfig = await controller.gatewayTransport.loadConfig();
       if (widget.ble.isConnected) {
-        final binding = await _ensureCurrentPhoneBinding();
+        await _checkMqttTransport(config);
         await controller.request('wifi.mqtt.configure', extra: {
           'payload': {
-            'host': config.host,
+            'host': config.mqttHost ?? config.host,
             'port': config.mqttPort,
             'username': config.mqttUsername,
             'password': config.mqttPassword,
@@ -832,6 +845,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
         mqttStatus = await _waitForMqttConnection();
         if (mqttStatus?['configured'] == true &&
             mqttStatus?['connected'] == true) {
+          final binding = await _ensureCurrentPhoneBinding(config);
           _pendingNasSetupConfig = null;
           _nasMqttStateReady = await _waitForFreshNasState(binding);
         }
@@ -847,8 +861,8 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
           _pendingNasSetupConfig != null
               ? (widget.ble.isConnected
                   ? '配置已写入，但设备 MQTT 尚未确认连接；保留本次扫码信息，稍后可直接重试，无需重新扫码。'
-                  : 'NAS 网关已保存；二维码配置暂存于当前页面。连接设备蓝牙后可直接重试，无需重新扫码。')
-              : '设备已连接 MQTT Broker，但 NAS 尚未收到实时状态；无需重新扫码，可稍后刷新状态。',
+                  : '网关已保存；二维码配置暂存于当前页面。连接设备蓝牙后可直接重试，无需重新扫码。')
+              : '设备已连接 MQTT Broker，但 网关尚未收到实时状态；无需重新扫码，可稍后刷新状态。',
         );
       }
     } else {
@@ -871,10 +885,10 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
     }
     _nasMqttStateReady = false;
     await controller.run(() async {
-      final binding = await _ensureCurrentPhoneBinding();
+      await _checkMqttTransport(config);
       await controller.request('wifi.mqtt.configure', extra: {
         'payload': {
-          'host': config.host,
+          'host': config.mqttHost ?? config.host,
           'port': config.mqttPort,
           'username': config.mqttUsername,
           'password': config.mqttPassword,
@@ -883,6 +897,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
       mqttStatus = await _waitForMqttConnection();
       if (mqttStatus?['configured'] == true &&
           mqttStatus?['connected'] == true) {
+        final binding = await _ensureCurrentPhoneBinding(config);
         _pendingNasSetupConfig = null;
         _nasMqttStateReady = await _waitForFreshNasState(binding);
       }
@@ -904,7 +919,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
     setState(() {});
   }
 
-  Future<WifiBinding> _ensureCurrentPhoneBinding() async {
+  Future<WifiBinding> _ensureCurrentPhoneBinding([NasSetupConfig? config]) async {
     final network = await controller.request('wifi.status');
     final deviceId = network['deviceId']?.toString();
     if (deviceId == null || deviceId.isEmpty) {
@@ -931,7 +946,8 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
         // 本机记录可能已被设备撤销，下面通过当前蓝牙会话重新绑定。
       }
     }
-    await controller.bindWithinCurrentOperation();
+    await controller.bindWithinCurrentOperation(
+        setupSecret: config?.serviceType == 'remote' ? config?.mqttPassword : null);
     final binding = controller.selected;
     if (binding == null ||
         binding.deviceId != deviceId ||
@@ -941,8 +957,24 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
     return binding;
   }
 
+  Future<void> _checkMqttTransport(NasSetupConfig config) async {
+    final current = await controller.request('wifi.mqtt.status');
+    final actual = current['transport']?.toString();
+    if (actual != null && actual != config.serviceType) {
+      throw StateError(config.serviceType == 'remote'
+          ? '此设备安装的是 NAS 固件，请刷入 Remote 固件后再配置远程 Broker'
+          : '此设备安装的是 Remote 固件，请使用远程服务配置');
+    }
+    if (actual == null && config.serviceType == 'remote') {
+      throw StateError('固件未报告远程能力，请升级到支持 Remote 的固件');
+    }
+  }
+
   Future<Map<String, dynamic>?> _waitForMqttConnection() async {
-    final deadline = DateTime.now().add(const Duration(seconds: 15));
+    final timeout = _pendingNasSetupConfig?.serviceType == 'remote'
+        ? const Duration(seconds: 90)
+        : const Duration(seconds: 15);
+    final deadline = DateTime.now().add(timeout);
     Map<String, dynamic>? latest;
     while (mounted &&
         widget.ble.isConnected &&
@@ -954,8 +986,20 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
         break;
       }
       mqttStatus = latest;
+      final expectedTransport = _pendingNasSetupConfig?.serviceType;
+      final actualTransport = latest['transport']?.toString();
+      if (expectedTransport != null &&
+          actualTransport != null &&
+          actualTransport != expectedTransport) {
+        throw StateError(expectedTransport == 'remote'
+            ? '此设备安装的是 NAS 固件，请刷入 Remote 固件后再配置远程 Broker'
+            : '此设备安装的是 Remote 固件，请使用远程服务配置');
+      }
       if (latest['configurationState'] == 'rolled_back') {
         throw StateError('新 Broker 未能在设备确认窗口内连接，已恢复之前的配置。请检查地址、端口和账号后重试');
+      }
+      if (latest['serviceAuthRequired'] == true) {
+        throw StateError('设备尚未完成服务授权（或重启后预配对窗口已关闭），请重新配置 MQTT 并完成服务绑定');
       }
       // 配置命令返回后，旧 MQTT 客户端可能仍短暂显示 connected；只有设备
       // 已将候选 Broker 提升为 active，才算新配置连接成功。
@@ -997,8 +1041,9 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
     final switchToMqtt = await showDialog<bool>(
           context: context,
           builder: (dialogContext) => AlertDialog(
-            title: const Text('NAS MQTT 已连接'),
-            content: const Text('设备已连接 NAS，实时状态也已读取。现在切换到 NAS MQTT 控制并返回首页吗？'),
+            title: const Text('MQTT 网关已连接'),
+            content:
+                const Text('设备已连接 MQTT 网关，实时状态也已读取。现在切换到 MQTT 网关控制并返回首页吗？'),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(dialogContext, false),
@@ -1043,17 +1088,17 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
     final configure = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
-        title: const Text('配置 NAS MQTT'),
+        title: const Text('配置 MQTT 网关'),
         content: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            const Text('此处通过蓝牙把 NAS Broker 地址和 MQTT 账号写入设备。账号不是 NAS 管理员账号。'
-                '在 NAS 上执行 sudo cat /vol1/1000/docker/mimivent/.env 可取得 MQTT_USERNAME / MQTT_PASSWORD。'),
+            const Text('此处通过蓝牙把 Broker 地址和 MQTT 账号写入设备。'
+                '账号由网关管理员提供，不是网关登录账号。'),
             TextField(
               controller: brokerHost,
               decoration: const InputDecoration(
-                  labelText: 'NAS 局域网地址',
+                  labelText: 'Broker 地址',
                   hintText: '例如 192.168.1.20',
-                  helperText: '通常与上面的 NAS 网关使用同一台 NAS。'),
+                  helperText: '远程网关填公网域名；NAS 网关填其局域网地址。'),
               keyboardType: TextInputType.url,
               autocorrect: false,
               textCapitalization: TextCapitalization.none,
@@ -1129,18 +1174,18 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
     if (!mounted) return;
     setState(() {});
     if (configure == true && controller.error != null) {
-      TopToast.show(context, 'NAS MQTT 配置未完成：${controller.error}');
+      TopToast.show(context, 'MQTT 网关 配置未完成：${controller.error}');
     } else if (configure == true && _nasMqttStateReady) {
       await _showNasMqttReadyPrompt();
     } else if (configure == true) {
-      TopToast.show(context, '配置已写入，但尚未确认 NAS MQTT 实时状态；可稍后刷新，无需重新填写。');
+      TopToast.show(context, '配置已写入，但尚未确认 MQTT 网关 实时状态；可稍后刷新，无需重新填写。');
     }
   }
 
   Future<void> showNasSetupGuide() => showDialog<void>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('NAS 首次配置需要准备什么'),
+          title: const Text('首次配置需要准备什么'),
           content: const SingleChildScrollView(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1150,7 +1195,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
                     style: TextStyle(fontWeight: FontWeight.w700)),
                 SizedBox(height: 4),
                 Text(
-                    '先在 NAS 部署 MimiVent Gateway 和 MQTT Broker，并确认手机、NAS、设备在可互访的网络中。到飞牛网络设置查看 NAS 的局域网 IPv4。网关地址格式为 https://NAS-IP:8444；设备 MQTT 地址通常使用同一个 IP，端口 1883。不要使用 FN Connect 远程网址。'),
+                    '先在 NAS 部署 MimiVent Gateway 和 MQTT Broker，并确认手机、NAS、设备在可互访的网络中。到飞牛网络设置查看网关 的局域网 IPv4。网关地址格式为 https://NAS-IP:8444；设备 MQTT 地址通常使用同一个 IP，端口 1883。不要使用 FN Connect 远程网址。'),
                 SizedBox(height: 16),
                 Text('2. HTTPS 证书指纹',
                     style: TextStyle(fontWeight: FontWeight.w700)),
@@ -1199,14 +1244,14 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
         !(accessMatches && _gatewayAccessRejected) &&
         !c.busy;
     // 让页面先按本机有效记录提供操作入口；网关仍会验证 Bearer。
-    // 首次 listApps 请求还在路上时不能要求用户额外点一次“验证 NAS”。
+    // 首次 listApps 请求还在路上时不能要求用户额外点一次“验证网关”。
     final canGenerateJoinCode = b != null &&
         b.state == 'active' &&
         gatewayConfigured &&
         !_gatewayAccessRejected &&
         !c.busy;
     return Scaffold(
-        appBar: AppBar(title: const Text('设备网络与 NAS 控制')),
+        appBar: AppBar(title: const Text('设备网络与网关控制')),
         body: SingleChildScrollView(
             key: const PageStorageKey("wifi-binding-nas-list"),
             padding: const EdgeInsets.all(16),
@@ -1215,13 +1260,13 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
             child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text('首次设置按顺序完成三步。设备 WiFi 负责联网；NAS MQTT 负责控制和同步状态。',
+                  Text('首次设置按顺序完成三步。设备 WiFi 负责联网；MQTT 网关负责控制和同步状态。',
                       style: Theme.of(context).textTheme.bodyMedium),
                   const SizedBox(height: 12),
                   FilledButton.icon(
                     onPressed: c.busy ? null : importNasSetupQr,
                     icon: const Icon(Icons.qr_code_scanner),
-                    label: const Text('扫码或选择图片，快速配置 NAS'),
+                    label: const Text('扫码或选择图片，快速配置网关'),
                   ),
                   const SizedBox(height: 8),
                   const SizedBox(height: 8),
@@ -1241,8 +1286,8 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
                                 ? '正在验证网关权限…'
                                 : !gatewayAuthorized
                                     ? (_gatewayAccessMessage ??
-                                        '请先验证此手机的 NAS 授权。')
-                                    : '网关暂未确认此手机的访问权限，请先验证 NAS 授权。',
+                                        '请先验证此手机的 网关授权。')
+                                    : '网关暂未确认此手机的访问权限，请先验证 网关授权。',
                         style: Theme.of(context).textTheme.bodySmall,
                       ),
                     ),
@@ -1268,7 +1313,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
                             TopToast.show(
                                 context,
                                 ok
-                                    ? '服务授权已建立，NAS 控制通道已就绪'
+                                    ? '服务授权已建立，网关控制通道已就绪'
                                     : (controller.error ?? '配置未完成'));
                             setState(() {});
                           },
@@ -1313,7 +1358,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
                     child: TextButton.icon(
                       onPressed: showNasSetupGuide,
                       icon: const Icon(Icons.help_outline),
-                      label: const Text('NAS 地址、证书和 MQTT 账号从哪里找'),
+                      label: const Text('网关地址、证书和 MQTT 账号从哪里找'),
                     ),
                   ),
                   if (c.records.length > 1)
@@ -1412,12 +1457,12 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
                   _setupStepCard(
                     number: '2',
                     icon: Icons.hub_outlined,
-                    title: '设备连接 NAS MQTT',
+                    title: '设备连接 MQTT 网关',
                     subtitle: mqttStatus == null
                         ? '首次设置或更换 NAS 时配置。需要蓝牙连接设备。'
                         : mqttConfigured
                             ? 'Broker ${mqttStatus!['host']}:${mqttStatus!['port']} · '
-                                '${mqttConnected ? '设备已连接' : '等待设备连接'}'
+                                '${mqttConnected ? '设备已连接' : (mqttStatus!['serviceAuthRequired'] == true ? '等待重新配对（重启或清除授权后已暂停连接）' : '等待设备连接')}'
                             : '设备还没有 MQTT Broker 配置。',
                     action: FilledButton.tonalIcon(
                       onPressed: c.busy || !widget.ble.isConnected
@@ -1437,7 +1482,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
                   _setupStepCard(
                     number: '3',
                     icon: Icons.router_outlined,
-                    title: 'App 连接 NAS 网关',
+                    title: 'App 连接网关',
                     subtitle: gateway == null || !gatewayConfigured
                         ? '需要 NAS 局域网地址和 HTTPS 证书指纹；点页面顶部“配置说明”查看获取方法。'
                         : gatewayEnabled
@@ -1446,7 +1491,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
                     action: FilledButton.tonalIcon(
                       onPressed: c.busy ? null : configureNasGateway,
                       icon: const Icon(Icons.tune),
-                      label: Text(gatewayEnabled ? '修改网关设置' : '设置 NAS 网关'),
+                      label: Text(gatewayEnabled ? '修改网关设置' : '设置 网关'),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -1459,7 +1504,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
                             child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.sync),
-                    label: const Text('验证 NAS 授权并读取设备状态'),
+                    label: const Text('验证 网关授权并读取设备状态'),
                   ),
                   if (_gatewayAccessMessage != null)
                     Padding(
@@ -1483,7 +1528,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
                             Row(children: [
                               const Icon(Icons.check_circle_outline),
                               const SizedBox(width: 8),
-                              Text('设备状态已从 NAS 读取',
+                              Text('设备状态已从网关读取',
                                   style:
                                       Theme.of(context).textTheme.titleSmall),
                             ]),
@@ -1491,7 +1536,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
                             Text('风机：${s['fan'] == true ? '运行' : '待机'}  ·  '
                                 '模式：${s['mode']}  ·  阶段：${s['phase']}'),
                             Text(
-                                '固件 ${s['firmware']}  ·  NAS 收到状态 ${_stateAgeLabel(stateAgeMs)}'),
+                                '固件 ${s['firmware']}  ·  网关收到状态 ${_stateAgeLabel(stateAgeMs)}'),
                           ],
                         ),
                       ),
@@ -1568,9 +1613,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
                         title: const Text('管理已授权手机'),
                         subtitle: const Text('每部已加入的手机都可以邀请或撤销成员'),
                         trailing: const Icon(Icons.chevron_right),
-                        onTap: c.busy ||
-                                _managingApps ||
-                                !gatewayAuthorized
+                        onTap: c.busy || _managingApps || !gatewayAuthorized
                             ? null
                             : manageClients,
                       ),
@@ -1598,7 +1641,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
                             ? null
                             : () async {
                                 if (await confirm('重置设备服务授权',
-                                        '会清除设备 token、NAS 服务凭据和所有手机授权。重置后需重新配置设备，并重新邀请每部手机。确定重置？') &&
+                                        '会清除设备 token、网关服务凭据和所有手机授权。重置后需重新配置设备，并重新邀请每部手机。确定重置？') &&
                                     mounted) {
                                   await c.resetDeviceServiceAuthorization();
                                 }
@@ -1621,7 +1664,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage> {
                     ],
                   ),
                   const SizedBox(height: 8),
-                  Text('主页负责日常控制；本页用于联网、绑定和 NAS 连接设置。固件升级仍通过蓝牙完成。',
+                  Text('主页负责日常控制；本页用于联网、绑定和 网关连接设置。固件升级仍通过蓝牙完成。',
                       style: Theme.of(context).textTheme.bodySmall),
                 ])));
   }

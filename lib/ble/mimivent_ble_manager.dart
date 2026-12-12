@@ -127,6 +127,7 @@ class MimiVentBleManager extends ChangeNotifier
   bool get isScanning => connectionStatus == BleConnectionStatus.scanning;
   @override
   String? get connectedDeviceId => _device?.remoteId.str;
+  BluetoothDevice? get connectedDevice => isConnected ? _device : null;
   bool get hasWifiProvisioningService =>
       _wifiCommand != null && _wifiResponse != null;
 

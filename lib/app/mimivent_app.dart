@@ -193,9 +193,9 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
       if (nav != null && nav.canPop()) {
         nav.popUntil((route) => route.isFirst);
       }
-      diagnostics.info('NAS MQTT 重连', 'NAS 网关状态同步已恢复，切回 NAS MQTT 控制');
+      diagnostics.info('MQTT 网关 重连', '网关状态同步已恢复，切回 MQTT 网关控制');
     } catch (error) {
-      diagnostics.warning('NAS MQTT 重连', '重试 ${_nasRetryAttempts} 失败：$error');
+      diagnostics.warning('MQTT 网关 重连', '重试 ${_nasRetryAttempts} 失败：$error');
     } finally {
       _nasRetryInFlight = false;
     }
@@ -236,7 +236,7 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
       return;
     }
     // 切换采用 make-before-break：BLE 传输连上还不够，必须完成设备状态、
-    // 设置和兼容性初始化后，才能释放 NAS MQTT 控制通道。
+    // 设置和兼容性初始化后，才能释放 MQTT 网关控制通道。
     if (_manualBle && !_switchingToNasMqtt && controller.nasMqttActive) {
       if (controller.bluetoothControlReady) {
         unawaited(_finishBluetoothSwitch());
@@ -311,7 +311,7 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
           });
           connection.update(nasMqtt: false, ble: controller.ble.isConnected);
         }
-        diagnostics.warning('NAS MQTT 自动恢复', '会话未就绪，保持当前通道：$error');
+        diagnostics.warning('MQTT 网关 自动恢复', '会话未就绪，保持当前通道：$error');
       }).whenComplete(() => _nasActivationInFlight = false));
     }
   }
@@ -339,7 +339,7 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
           await controller.activateNasMqtt(snapshot.binding);
           active = true;
         } catch (error) {
-          diagnostics.warning('NAS MQTT 控制', '启动 NAS MQTT 控制失败：$error');
+          diagnostics.warning('MQTT 网关控制', '启动 MQTT 网关控制失败：$error');
         }
         if (!mounted) return;
         if (active) {
@@ -365,7 +365,7 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
           await _connectBluetooth();
         }
         diagnostics.info('应用启动',
-            active ? '已有 WiFi 设备绑定，进入 NAS MQTT 控制' : 'NAS MQTT 不可用，进入只读页面');
+            active ? '已有 WiFi 设备绑定，进入 MQTT 网关控制' : 'MQTT 网关 不可用，进入只读页面');
         return;
       }
       connection.update(nasMqtt: false);
@@ -478,7 +478,7 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
     final openSetup = await showDialog<bool>(
           context: context,
           builder: (dialogContext) => AlertDialog(
-            title: const Text('NAS MQTT 尚不可用'),
+            title: const Text('MQTT 网关 尚不可用'),
             content: Text(message),
             actions: [
               TextButton(
@@ -488,7 +488,7 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
               if (offerSetup)
                 FilledButton(
                   onPressed: () => Navigator.pop(dialogContext, true),
-                  child: const Text('去设备网络与 NAS 控制'),
+                  child: const Text('去设备网络与网关控制'),
                 )
               else
                 FilledButton(
@@ -507,11 +507,11 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
       snapshot.status['stateFreshness'] == 'fresh';
 
   Future<void> _switchToNasMqtt() async {
-    // NAS 控制切换属于通道切换，不能跳到 WiFi 配网/网关管理页。
+    // 网关控制切换属于通道切换，不能跳到 WiFi 配网/网关管理页。
     // 每次读取最新绑定并做只读探测；失败时保留当前蓝牙控制。
     _switchingToNasMqtt = true;
     controller.clearError();
-    _setGlobalLoading(true, label: '正在切换 NAS MQTT…');
+    _setGlobalLoading(true, label: '正在切换 MQTT 网关…');
     try {
       final deadline = DateTime.now().add(const Duration(seconds: 25));
       var waitingForLease = false;
@@ -533,29 +533,29 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
           if (busy && hasActiveBinding && DateTime.now().isBefore(deadline)) {
             if (!waitingForLease) {
               waitingForLease = true;
-              _setGlobalLoading(true, label: '等待另一台手机释放 NAS MQTT 控制权…');
+              _setGlobalLoading(true, label: '等待另一台手机释放 MQTT 网关控制权…');
             }
             await Future<void>.delayed(const Duration(seconds: 2));
             continue;
           }
           if (failure != null) {
-            diagnostics.warning('NAS MQTT 切换', '网关状态探测失败：$failure');
+            diagnostics.warning('MQTT 网关 切换', '网关状态探测失败：$failure');
           }
           if (failure is NasGatewayException) {
             final code = failure.code;
             if (code == 'WIFI_IN_USE') {
-              await _showNasMqttNotice('NAS MQTT 控制权正被另一台手机占用，请释放控制权或稍后重试。');
+              await _showNasMqttNotice('MQTT 网关控制权正被另一台手机占用，请释放控制权或稍后重试。');
             } else if (code == 'OTA_BUSY') {
-              await _showNasMqttNotice('设备正在升级，升级完成后再切换 NAS MQTT 控制。');
+              await _showNasMqttNotice('设备正在升级，升级完成后再切换 MQTT 网关控制。');
             } else if (failure.message.contains('Connection refused') ||
                 failure.message.contains('SocketException')) {
               await _showNasMqttNotice(
-                'NAS 网关或设备 MQTT 当前不可达。本次仍保持蓝牙控制；可检查设备网络、MQTT 账号和 NAS 网关配置。',
+                '网关或设备 MQTT 当前不可达。本次仍保持蓝牙控制；可检查设备网络、MQTT 账号和 网关配置。',
                 offerSetup: true,
               );
             } else {
               await _showNasMqttNotice(
-                '${failure.message}。本次仍保持蓝牙控制，可检查或重新配置 NAS MQTT。',
+                '${failure.message}。本次仍保持蓝牙控制，可检查或重新配置 MQTT 网关。',
                 offerSetup: true,
               );
             }
@@ -566,20 +566,20 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
             // 避免只弹一条提示后仍停留在无法使用的 MQTT 控制状态。
             _setGlobalLoading(false);
             await _showNasMqttNotice(
-              '此 App 尚无可用的设备绑定或 NAS 配置。本次仍保持蓝牙控制；扫码导入 NAS 配置后，按页面提示完成设备绑定和 MQTT 设置。',
+              '此 App 尚无可用的设备绑定或网关配置。本次仍保持蓝牙控制；扫码导入网关配置后，按页面提示完成设备绑定和 MQTT 设置。',
               offerSetup: true,
             );
             return;
           }
           await _showNasMqttNotice(
-            'NAS 未返回设备的实时 MQTT 状态。本次仍保持蓝牙控制；请检查设备 WiFi、Broker 账号和 NAS 网关。',
+            '网关未返回设备的实时 MQTT 状态。本次仍保持蓝牙控制；请检查设备 WiFi、Broker 账号和 网关。',
             offerSetup: true,
           );
           return;
         }
         if (!_hasFreshNasState(snapshot)) {
           await _showNasMqttNotice(
-            'NAS 返回的是缓存或过期状态，无法确认设备当前在线。本次仍保持蓝牙控制；请检查设备 MQTT 配置和连接。',
+            '网关返回的是缓存或过期状态，无法确认设备当前在线。本次仍保持蓝牙控制；请检查设备 MQTT 配置和连接。',
             offerSetup: true,
           );
           return;
@@ -591,25 +591,25 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
               DateTime.now().isBefore(deadline)) {
             if (!waitingForLease) {
               waitingForLease = true;
-              _setGlobalLoading(true, label: '等待另一台手机释放 NAS MQTT 控制权…');
+              _setGlobalLoading(true, label: '等待另一台手机释放 MQTT 网关控制权…');
             }
             await Future<void>.delayed(const Duration(seconds: 2));
             continue;
           }
           if (error.code == 'WIFI_IN_USE') {
-            await _showNasMqttNotice('NAS MQTT 控制权正被另一台手机占用，请释放控制权或稍后重试。');
+            await _showNasMqttNotice('MQTT 网关控制权正被另一台手机占用，请释放控制权或稍后重试。');
           } else if (error.code == 'OTA_BUSY') {
-            await _showNasMqttNotice('设备正在升级，升级完成后再切换 NAS MQTT 控制。');
+            await _showNasMqttNotice('设备正在升级，升级完成后再切换 MQTT 网关控制。');
           } else {
             await _showNasMqttNotice(
-              '${error.message}。本次仍保持蓝牙控制，可检查或重新配置 NAS MQTT。',
+              '${error.message}。本次仍保持蓝牙控制，可检查或重新配置 MQTT 网关。',
               offerSetup: true,
             );
           }
           return;
         } catch (error) {
           await _showNasMqttNotice(
-            'NAS MQTT 初始化失败：$error。本次仍保持蓝牙控制，可检查或重新配置 NAS MQTT。',
+            'MQTT 网关 初始化失败：$error。本次仍保持蓝牙控制，可检查或重新配置 MQTT 网关。',
             offerSetup: true,
           );
           return;
@@ -629,15 +629,15 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
         if (nav != null && nav.canPop()) {
           nav.popUntil((route) => route.isFirst);
         }
-        _showChannelSwitchToast('已切换到 NAS MQTT 控制');
-        diagnostics.info('NAS MQTT 切换', '已从蓝牙切回 NAS MQTT 控制');
+        _showChannelSwitchToast('已切换到 MQTT 网关控制');
+        diagnostics.info('MQTT 网关 切换', '已从蓝牙切回 MQTT 网关控制');
         return;
       }
     } catch (error) {
-      diagnostics.warning('NAS MQTT 切换', '切回 NAS MQTT 失败：$error');
+      diagnostics.warning('MQTT 网关 切换', '切回 MQTT 网关 失败：$error');
       if (mounted) {
         await _showNasMqttNotice(
-          'NAS MQTT 初始化失败：$error。本次仍保持蓝牙控制，可检查或重新配置 NAS MQTT。',
+          'MQTT 网关 初始化失败：$error。本次仍保持蓝牙控制，可检查或重新配置 MQTT 网关。',
           offerSetup: true,
         );
       }
@@ -778,7 +778,7 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
         preferBle: true,
       );
       _showChannelSwitchToast('已切换到蓝牙控制');
-      diagnostics.info('蓝牙切换', 'BLE 控制初始化完成后切断 NAS MQTT');
+      diagnostics.info('蓝牙切换', 'BLE 控制初始化完成后切断 MQTT 网关');
     } catch (error) {
       diagnostics.warning('蓝牙切换', '通道收尾失败：$error');
       rethrow;
@@ -800,7 +800,7 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
       diagnostics.info('应用生命周期', 'App 回到前台');
       unawaited(_bleLifecycle.onForeground());
     } else if (state == AppLifecycleState.detached) {
-      diagnostics.info('应用生命周期', 'App 正在关闭，释放 NAS MQTT 控制租约和蓝牙会话');
+      diagnostics.info('应用生命周期', 'App 正在关闭，释放 MQTT 网关控制租约和蓝牙会话');
       unawaited(controller.releaseNasMqttLease());
       unawaited(_bleLifecycle.closeImmediately());
     }
@@ -815,7 +815,7 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
     FlutterError.onError = _previousFlutterErrorHandler;
     PlatformDispatcher.instance.onError = _previousPlatformErrorHandler;
     _bleLifecycle.dispose();
-    // 尽力在进程退出前释放 NAS MQTT 控制租约；强制杀进程时仍依赖固件 TTL 兜底。
+    // 尽力在进程退出前释放 MQTT 网关控制租约；强制杀进程时仍依赖固件 TTL 兜底。
     unawaited(controller.releaseNasMqttLease());
     controller.removeListener(_syncConnection);
     controller.dispose();

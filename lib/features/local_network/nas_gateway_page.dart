@@ -93,7 +93,7 @@ class _NasGatewayPageState extends State<NasGatewayPage> {
       final next = await widget.onRefresh();
       if (!mounted) return;
       if (next == null) {
-        setState(() => _error = 'NAS 状态暂不可达，请确认手机与 NAS 在同一局域网');
+        setState(() => _error = '网关状态暂不可达，请确认手机与网关在同一网络');
       } else {
         setState(() => _snapshot = next);
       }
@@ -130,7 +130,7 @@ class _NasGatewayPageState extends State<NasGatewayPage> {
       );
       if (result == null) {
         throw const NasGatewayException(
-            'GATEWAY_UNAVAILABLE', 'NAS 网关不可达，请连接蓝牙操作');
+            'GATEWAY_UNAVAILABLE', '网关不可达，请连接蓝牙操作');
       }
       if (result.statusCode != 200) {
         final code =
@@ -162,7 +162,7 @@ class _NasGatewayPageState extends State<NasGatewayPage> {
         'REQUEST_ID_CONFLICT': '请求标识冲突，请重试',
         'RATE_LIMITED': '操作过于频繁，请稍后重试',
       }[code] ??
-      '设备未完成 NAS MQTT 控制（$code）';
+      '设备未完成 MQTT 网关控制（$code）';
 
   @override
   Widget build(BuildContext context) {
@@ -210,7 +210,7 @@ class _NasGatewayPageState extends State<NasGatewayPage> {
                     children: [
                       Icon(Icons.cloud_sync_outlined, color: Color(0xFF6FE3C1)),
                       SizedBox(width: 8),
-                      Text('NAS MQTT 状态快照',
+                      Text('MQTT 状态快照',
                           style: TextStyle(
                               color: Colors.white,
                               fontSize: 18,
@@ -305,7 +305,7 @@ class _NasGatewayPageState extends State<NasGatewayPage> {
           ),
           const SizedBox(height: 18),
           const Text(
-            '主页控制使用当前选定通道（NAS MQTT 或蓝牙）；固件升级仍通过蓝牙完成。',
+            '主页控制使用当前选定通道（MQTT 网关或蓝牙）；固件升级仍通过蓝牙完成。',
             style: TextStyle(color: Colors.white54, height: 1.45),
           ),
         ],

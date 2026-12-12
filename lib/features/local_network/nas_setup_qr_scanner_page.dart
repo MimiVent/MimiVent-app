@@ -69,7 +69,7 @@ class _NasSetupQrScannerPageState extends State<NasSetupQrScannerPage> {
   Future<void> _chooseImage() async {
     try {
       final result = await FilePicker.platform.pickFiles(
-        type: FileType.image,
+        type: FileType.any,
         allowMultiple: false,
         withData: false,
       );
@@ -110,7 +110,7 @@ class _NasSetupQrScannerPageState extends State<NasSetupQrScannerPage> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('导入 NAS 配置')),
+        appBar: AppBar(title: const Text('导入网关配置')),
         body: SafeArea(
           child: Column(
             children: [

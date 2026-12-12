@@ -124,8 +124,8 @@ extension _DashboardMainSections on _DashboardPageState {
         ? '离线模式 · 仅查看缓存数据'
         : nasMqttActive
             ? connecting || scanning
-                ? 'NAS MQTT 控制正常 · 正在准备蓝牙切换'
-                : 'NAS MQTT 控制 · 已连接'
+                ? 'MQTT 网关控制正常 · 正在准备蓝牙切换'
+                : 'MQTT 网关控制 · 已连接'
             : connecting
                 ? '正在连接蓝牙 · 请稍候…'
                 : scanning

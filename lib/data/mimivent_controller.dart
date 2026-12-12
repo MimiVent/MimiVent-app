@@ -373,7 +373,7 @@ class MimiVentController extends ChangeNotifier {
       _sessionGeneration++;
       wifiGattCacheStale = false;
       // BLE 扫描/广播变化也会触发 listener。只在真实断链时清理会话；
-      // NAS MQTT 仍在线时保留其状态和设置，切换过程中不让控制页闪空。
+      // MQTT 网关 仍在线时保留其状态和设置，切换过程中不让控制页闪空。
       if (!nasMqttActive) {
         status = null;
         statistics = null;
@@ -975,7 +975,7 @@ class MimiVentController extends ChangeNotifier {
     final running = _nasMqttActivationTask;
     if (running != null) {
       if (_nasMqttActivationBinding == binding) {
-        diagnostics?.info('NAS MQTT 会话', '合并同一绑定的并发激活请求');
+        diagnostics?.info('MQTT 网关 会话', '合并同一绑定的并发激活请求');
         return running;
       }
       return _activateNasMqttAfter(running, binding);
@@ -1033,7 +1033,7 @@ class MimiVentController extends ChangeNotifier {
       if (nasStateStale) {
         throw const NasGatewayException(
           'DEVICE_MQTT_UNAVAILABLE',
-          '设备尚未通过 NAS MQTT 上报实时状态，请检查设备 MQTT 配置和连接',
+          '设备尚未通过 MQTT 网关 上报实时状态，请检查设备 MQTT 配置和连接',
         );
       }
       // BLE 尚连着时，直接向固件确认 Broker 会话；单独的新鲜快照不足以
@@ -1051,7 +1051,7 @@ class MimiVentController extends ChangeNotifier {
             mqttStatus['connected'] != true) {
           throw const NasGatewayException(
             'DEVICE_MQTT_UNAVAILABLE',
-            '设备尚未连接 NAS MQTT Broker；请检查 MQTT 配置，蓝牙连接保持不变',
+            '设备尚未连接 MQTT Broker；请检查 MQTT 配置，蓝牙连接保持不变',
           );
         }
         // 只在同一条 BLE 会话里验证 WiFi 身份后建立跨通道缓存映射。
@@ -1075,9 +1075,13 @@ class MimiVentController extends ChangeNotifier {
       // 新通道已通过网关实时状态和设备 MQTT 状态校验，先标记 NAS 会话可用，
       // 再释放 BLE，避免 BLE 断开与 NAS 会话生效之间出现双通道都不可用的空档。
       _nasMqttSessionReady = true;
+      if (_offlineViewing) {
+        _offlineViewing = false;
+        unawaited(_persistOfflineViewing());
+      }
       _notifyIfAlive();
       _startNasSync();
-      // NAS MQTT 会话已建立：清掉上一次（可能是蓝牙）连接失败残留的错误，
+      // MQTT 网关 会话已建立：清掉上一次（可能是蓝牙）连接失败残留的错误，
       // 否则顶部会一直挂着"设备操作失败"，与实际状态不符。
       if (lastError != null) {
         lastError = null;
@@ -1088,7 +1092,7 @@ class MimiVentController extends ChangeNotifier {
         try {
           await ble.disconnect();
         } catch (error) {
-          diagnostics?.warning('NAS MQTT 切换', 'NAS 已可用，但断开 BLE 收尾失败：$error');
+          diagnostics?.warning('MQTT 网关 切换', 'NAS 已可用，但断开 BLE 收尾失败：$error');
         }
       }
     } catch (error) {
@@ -1129,9 +1133,9 @@ class MimiVentController extends ChangeNotifier {
       if (result?.statusCode != 200) {
         throw StateError('NAS 未确认释放 MQTT 控制租约');
       }
-      diagnostics?.info('NAS MQTT 租约', '已释放 NAS MQTT 主控');
+      diagnostics?.info('MQTT 网关 租约', '已释放 MQTT 网关 主控');
     } catch (error) {
-      diagnostics?.warning('NAS MQTT 租约', '释放失败，等待租约过期：$error');
+      diagnostics?.warning('MQTT 网关 租约', '释放失败，等待租约过期：$error');
     }
   }
 
@@ -1180,7 +1184,7 @@ class MimiVentController extends ChangeNotifier {
             return;
           }
           _nasSyncFailures++;
-          diagnostics?.warning('NAS MQTT 同步', '状态同步失败：$error');
+          diagnostics?.warning('MQTT 网关 同步', '状态同步失败：$error');
           if (_nasSyncFailures >= 2) _handleNasMqttLost(error);
         }).whenComplete(() => _nasRefreshInFlight = false));
       }
@@ -1192,7 +1196,7 @@ class MimiVentController extends ChangeNotifier {
     if (!nasMqttActive) return;
     _nasMqttSessionGeneration++;
     nasMqttLost = true;
-    lastError = 'NAS MQTT 状态连接已断开';
+    lastError = 'MQTT 网关状态连接已断开';
     _nasSyncTimer?.cancel();
     _nasSyncTimer = null;
     _nasFastSyncUntilMs = 0;
@@ -1203,7 +1207,7 @@ class MimiVentController extends ChangeNotifier {
     status = null;
     settings = null;
     _settingsDraft = null;
-    diagnostics?.warning('NAS MQTT 连接', '状态同步失败：$error');
+    diagnostics?.warning('MQTT 网关 连接', '状态同步失败：$error');
     _notifyIfAlive();
   }
 
@@ -1211,7 +1215,7 @@ class MimiVentController extends ChangeNotifier {
     if (!nasMqttActive) return;
     _nasMqttSessionGeneration++;
     nasMqttBusy = true;
-    lastError = 'NAS MQTT 控制权已被另一台手机占用';
+    lastError = 'MQTT 网关控制权已被另一台手机占用';
     _nasSyncTimer?.cancel();
     _nasSyncTimer = null;
     _nasFastSyncUntilMs = 0;
@@ -1222,7 +1226,7 @@ class MimiVentController extends ChangeNotifier {
     status = null;
     settings = null;
     _settingsDraft = null;
-    diagnostics?.warning('NAS MQTT 租约', 'NAS MQTT 主控已被其他手机占用：$error');
+    diagnostics?.warning('MQTT 网关 租约', 'MQTT 网关 主控已被其他手机占用：$error');
     _notifyIfAlive();
   }
 
@@ -1242,13 +1246,13 @@ class MimiVentController extends ChangeNotifier {
     }
     if (result == null) {
       throw const NasGatewayException(
-          'GATEWAY_UNAVAILABLE', 'NAS 网关未启用或不可达，请改用蓝牙读取设备状态');
+          'GATEWAY_UNAVAILABLE', '网关未启用或不可达，请改用蓝牙读取设备状态');
     }
     if (result.statusCode != 200) {
       throw NasGatewayException(
         result.body['error']?.toString() ??
             'NAS_GATEWAY_HTTP_${result.statusCode}',
-        'NAS 网关暂时无法读取设备状态，请检查网关连接或改用蓝牙',
+        '网关暂时无法读取设备状态，请检查网关连接或改用蓝牙',
       );
     }
     data = result.body;
@@ -1257,7 +1261,7 @@ class MimiVentController extends ChangeNotifier {
         data['appInstanceId'] != binding.tokenId ||
         data['bindingState'] != 'active') {
       throw const NasGatewayException(
-          'GATEWAY_IDENTITY_MISMATCH', 'NAS 返回的设备或绑定身份不匹配');
+          'GATEWAY_IDENTITY_MISMATCH', '网关返回的设备或绑定身份不匹配');
     }
     final rawAge = data['stateAgeMs'];
     final reportedAgeMs = rawAge is num && rawAge >= 0
@@ -1277,7 +1281,7 @@ class MimiVentController extends ChangeNotifier {
     if (requireFresh && nasStateStale) {
       throw const NasGatewayException(
         'DEVICE_MQTT_UNAVAILABLE',
-        '设备尚未通过 NAS MQTT 上报实时状态，请检查设备 MQTT 配置和连接',
+        '设备尚未通过 MQTT 网关 上报实时状态，请检查设备 MQTT 配置和连接',
       );
     }
     if (pendingNasMqttAction != null) return;
@@ -1363,7 +1367,7 @@ class MimiVentController extends ChangeNotifier {
       try {
         return await _nasReadPathUnlocked(path);
       } finally {
-        diagnostics?.info('NAS MQTT 耗时',
+        diagnostics?.info('MQTT 网关 耗时',
             'query path=$path queueMs=$queueMs requestMs=${request.elapsedMilliseconds}');
       }
     }, priority: priority);
@@ -1372,7 +1376,7 @@ class MimiVentController extends ChangeNotifier {
   Future<Map<String, dynamic>> _nasReadPathUnlocked(String path) async {
     final binding = _wifiBinding;
     if (binding == null) {
-      throw StateError('NAS MQTT 控制通道不可用');
+      throw StateError('MQTT 网关控制通道不可用');
     }
     for (var attempt = 0;; attempt++) {
       try {
@@ -1395,7 +1399,7 @@ class MimiVentController extends ChangeNotifier {
     return _nasControlExecutor.run(() async {
       if (generation != _nasMqttSessionGeneration ||
           !identical(binding, _wifiBinding)) {
-        throw StateError('NAS MQTT 会话已变化，本次控制未发送');
+        throw StateError('MQTT 网关 会话已变化，本次控制未发送');
       }
       final queueMs = queued.elapsedMilliseconds;
       final request = Stopwatch()..start();
@@ -1406,7 +1410,7 @@ class MimiVentController extends ChangeNotifier {
       } finally {
         _nasWritesInFlight--;
         _notifyIfAlive();
-        diagnostics?.info('NAS MQTT 耗时',
+        diagnostics?.info('MQTT 网关 耗时',
             'control path=$path queueMs=$queueMs requestMs=${request.elapsedMilliseconds}');
       }
     });
@@ -1415,7 +1419,7 @@ class MimiVentController extends ChangeNotifier {
   Future<void> _nasMqttWriteUnlocked(String path, String body) async {
     final binding = _wifiBinding;
     if (binding == null) {
-      throw StateError('NAS MQTT 控制通道不可用');
+      throw StateError('MQTT 网关控制通道不可用');
     }
     final preferences = await SharedPreferences.getInstance();
     final priorRequestId =
@@ -1437,7 +1441,7 @@ class MimiVentController extends ChangeNotifier {
         }
         _setPendingNasMqttRequest(pending: false);
         diagnostics?.info(
-            'NAS MQTT 控制核对', '旧请求已确认 ${prior?.body['status']} 并清理；继续发送本次新操作');
+            'MQTT 网关控制核对', '旧请求已确认 ${prior?.body['status']} 并清理；继续发送本次新操作');
       } else {
         final ageMs = NasPendingRequestStore.ageMs(preferences, binding);
         _setPendingNasMqttRequest(
@@ -1446,9 +1450,9 @@ class MimiVentController extends ChangeNotifier {
             ageEstimated:
                 NasPendingRequestStore.isAgeEstimated(preferences, binding));
         if (prior == null) {
-          diagnostics?.warning('NAS MQTT 控制核对',
+          diagnostics?.warning('MQTT 网关控制核对',
               '查询上次 requestId 失败；pendingRequestAgeMs=${ageMs ?? 'unknown'}；原请求保留，本次新控制未发送');
-          throw StateError('NAS 网关查询失败，无法确认上次控制结果；原请求已保留，本次新控制未发送');
+          throw StateError('网关查询失败，无法确认上次控制结果；原请求已保留，本次新控制未发送');
         }
         final priorStatus = prior.body['status']?.toString();
         if (prior.statusCode == 200 && priorStatus == 'pending') {
@@ -1457,7 +1461,7 @@ class MimiVentController extends ChangeNotifier {
         if ((prior.statusCode == 200 && priorStatus == 'unknown') ||
             prior.statusCode == 404 ||
             prior.body['error'] == 'UNKNOWN') {
-          diagnostics?.warning('NAS MQTT 控制核对',
+          diagnostics?.warning('MQTT 网关控制核对',
               '设备结果 unknown；pendingRequestAgeMs=${ageMs ?? 'unknown'}；原请求保留');
           throw StateError('设备无法确认上次控制是否执行；原请求已保留，请核对设备状态后在 NAS 页面结束确认');
         }
@@ -1466,7 +1470,8 @@ class MimiVentController extends ChangeNotifier {
       }
     }
     final requestId = _requestId();
-    if (!await NasPendingRequestStore.save(preferences, binding, requestId)) {
+    if (!await NasPendingRequestStore.save(preferences, binding, requestId,
+        path: path, body: body)) {
       throw StateError('无法保存待确认请求，控制未发送');
     }
     _setPendingNasMqttRequest(pending: true, ageMs: 0);
@@ -1476,14 +1481,17 @@ class MimiVentController extends ChangeNotifier {
       final cleared = await NasPendingRequestStore.clear(preferences, binding,
           expectedRequestId: requestId);
       if (cleared) _setPendingNasMqttRequest(pending: false);
-      throw StateError('NAS 网关未启用，请连接蓝牙控制设备');
+      throw StateError('网关未启用，请连接蓝牙控制设备');
     }
     if (result.statusCode != 200) {
       final code =
           result.body['error']?.toString() ?? 'HTTP_${result.statusCode}';
-      final outcomeKnown = result.commandOutcomeKnown ||
-          result.body['commandPublished'] == false;
-      if (result.body['resultUnknown'] != true && outcomeKnown) {
+      final isConflict = code == 'REQUEST_ID_CONFLICT';
+      final outcomeKnown = !isConflict &&
+          result.body['resultUnknown'] != true &&
+          (result.commandOutcomeKnown ||
+              result.body['commandPublished'] == false);
+      if (outcomeKnown) {
         final cleared = await NasPendingRequestStore.clear(preferences, binding,
             expectedRequestId: requestId);
         if (cleared) {
@@ -1493,13 +1501,31 @@ class MimiVentController extends ChangeNotifier {
               pending: true,
               ageMs: NasPendingRequestStore.ageMs(preferences, binding));
           diagnostics?.warning(
-              'NAS MQTT 控制核对', '设备结果已明确但本机 pending 清理失败 requestId=$requestId');
+              'MQTT 网关控制核对', '设备结果已明确但本机 pending 清理失败 requestId=$requestId');
         }
       }
       diagnostics?.warning(
-          'NAS MQTT 控制拒绝', 'POST $path HTTP ${result.statusCode} $code');
-      if (result.body['resultUnknown'] == true) {
+          'MQTT 网关控制拒绝', 'POST $path HTTP ${result.statusCode} $code');
+      if (result.body['resultUnknown'] == true || isConflict) {
         throw StateError('控制结果未知，已保留请求编号并阻止重复操作；请刷新状态或连接蓝牙核实');
+      }
+      if (code == 'DEVICE_ACK_TIMEOUT' &&
+          result.body['commandPublished'] == false) {
+        throw StateError('设备未响应准备请求，本次控制未执行。请检查设备联网状态或使用蓝牙控制');
+      }
+      if (code == 'MQTT_UNAVAILABLE') {
+        throw StateError('网关暂未连接 MQTT 服务，本次控制未发送。请检查网关连接');
+      }
+      if (code == 'DEVICE_OFFLINE' || code == 'DEVICE_STATE_UNCONFIRMED') {
+        final message = result.body['message'];
+        throw StateError(message is String && message.trim().isNotEmpty
+            ? message
+            : code == 'DEVICE_STATE_UNCONFIRMED'
+                ? '尚未收到设备实时状态，本次控制未发送。请刷新设备状态或使用蓝牙控制'
+                : '设备当前离线，控制未发送。请检查设备电源与网络，或使用蓝牙控制');
+      }
+      if (code == 'GATEWAY_UNAVAILABLE') {
+        throw StateError('无法连接网关，本次控制未发送。请检查网络或使用蓝牙控制');
       }
       if (result.statusCode == 409 && code == 'DEVICE_CONTROL_BUSY') {
         throw StateError('设备正在处理另一条控制请求，请刷新状态后再操作');
@@ -1522,7 +1548,7 @@ class MimiVentController extends ChangeNotifier {
       if (code.contains('DEDUP_UNAVAILABLE')) {
         throw StateError('设备请求记录已满，请重启设备后再试');
       }
-      throw StateError('设备未完成 NAS MQTT 控制（$code）');
+      throw StateError('设备未完成 MQTT 网关控制（$code）');
     }
     final cleared = await NasPendingRequestStore.clear(preferences, binding,
         expectedRequestId: requestId);
@@ -1535,7 +1561,7 @@ class MimiVentController extends ChangeNotifier {
     }
     // 写请求成功后立即返回，状态刷新排队在后台完成，避免控制按钮等待两次 TLS。
     unawaited(_refreshNasSnapshot().catchError((Object error) {
-      diagnostics?.warning('NAS MQTT 状态', '写后刷新失败：$error');
+      diagnostics?.warning('MQTT 网关状态', '写后刷新失败：$error');
     }));
   }
 
@@ -2525,21 +2551,62 @@ class MimiVentController extends ChangeNotifier {
     _notifyIfAlive();
   }
 
+  Future<void> _runNasOptimisticControl({
+    required String actionLabel,
+    required String mode,
+    required String phase,
+    required bool fan,
+    required String path,
+    required String body,
+    int? remainingMs,
+    int? durationMs,
+  }) async {
+    final previousStatus = status;
+    final previousFanRunStartedAt = _fanRunStartedAt;
+    final previousNasStatusAt = _nasStatusAt;
+    final previousControlAppliedAtMs = _nasControlAppliedAtMs;
+    _beginPending(actionLabel);
+    _applyWifiOptimistic(
+      mode: mode,
+      phase: phase,
+      fan: fan,
+      remainingMs: remainingMs,
+      durationMs: durationMs,
+    );
+    var refreshAfterFailure = false;
+    try {
+      await _nasMqttWrite(path, body);
+    } catch (_) {
+      // 仅在确认未发送或设备明确拒绝（!hasPendingNasMqttRequest）时恢复之前状态；
+      // 若结果未知则保留待确认与“正在核对”，再在 _endPending() 递增 revision 后刷新快照。
+      if (!hasPendingNasMqttRequest) {
+        status = previousStatus;
+        _fanRunStartedAt = previousFanRunStartedAt;
+        _nasStatusAt = previousNasStatusAt;
+        _nasControlAppliedAtMs = previousControlAppliedAtMs;
+        _notifyIfAlive();
+      }
+      refreshAfterFailure = true;
+      rethrow;
+    } finally {
+      _endPending();
+      if (refreshAfterFailure) {
+        unawaited(_refreshNasSnapshot().catchError((_) {}));
+      }
+    }
+  }
+
   Future<void> setAuto({bool replace = false}) async {
     if (nasMqttActive) {
-      _beginPending('恢复自动感应');
-      // 先落本地状态再发请求：两阶段往返要 1.2-1.9 秒，等回来再切 UI
-      // 会让卡片迟滞一整秒。失败时用服务端快照校正。
-      _applyWifiOptimistic(mode: 'auto', phase: 'armed', fan: false);
-      try {
-        await _nasMqttWrite('/api/auto',
-            'profile=${profile.wireValue}&switchProfile=1&replace=${replace ? 1 : 0}');
-      } catch (_) {
-        unawaited(_refreshNasSnapshot().catchError((_) {}));
-        rethrow;
-      } finally {
-        _endPending();
-      }
+      await _runNasOptimisticControl(
+        actionLabel: '恢复自动感应',
+        mode: 'auto',
+        phase: 'armed',
+        fan: false,
+        path: '/api/auto',
+        body:
+            'profile=${profile.wireValue}&switchProfile=1&replace=${replace ? 1 : 0}',
+      );
       return;
     }
     final generation = _sessionGeneration;
@@ -2578,22 +2645,16 @@ class MimiVentController extends ChangeNotifier {
   Future<void> exhaust({bool replace = false}) async {
     if (nasMqttActive) {
       final duration = settings?.manualExhaustMs ?? 180000;
-      _beginPending('启动临时排风');
-      _applyWifiOptimistic(
-          mode: 'timed_on',
-          phase: 'exhausting',
-          fan: true,
-          remainingMs: duration,
-          durationMs: duration);
-      try {
-        await _nasMqttWrite('/api/timed',
-            'profile=${profile.wireValue}&mode=on&replace=${replace ? 1 : 0}');
-      } catch (_) {
-        unawaited(_refreshNasSnapshot().catchError((_) {}));
-        rethrow;
-      } finally {
-        _endPending();
-      }
+      await _runNasOptimisticControl(
+        actionLabel: '启动临时排风',
+        mode: 'timed_on',
+        phase: 'exhausting',
+        fan: true,
+        remainingMs: duration,
+        durationMs: duration,
+        path: '/api/timed',
+        body: 'profile=${profile.wireValue}&mode=on&replace=${replace ? 1 : 0}',
+      );
       return;
     }
     await _perform((generation) async {
@@ -2628,22 +2689,17 @@ class MimiVentController extends ChangeNotifier {
   Future<void> pause({bool replace = false}) async {
     if (nasMqttActive) {
       final duration = settings?.pauseMs ?? 600000;
-      _beginPending('启动临时暂停');
-      _applyWifiOptimistic(
-          mode: 'timed_off',
-          phase: 'armed',
-          fan: false,
-          remainingMs: duration,
-          durationMs: duration);
-      try {
-        await _nasMqttWrite('/api/timed',
-            'profile=${profile.wireValue}&mode=off&replace=${replace ? 1 : 0}');
-      } catch (_) {
-        unawaited(_refreshNasSnapshot().catchError((_) {}));
-        rethrow;
-      } finally {
-        _endPending();
-      }
+      await _runNasOptimisticControl(
+        actionLabel: '启动临时暂停',
+        mode: 'timed_off',
+        phase: 'armed',
+        fan: false,
+        remainingMs: duration,
+        durationMs: duration,
+        path: '/api/timed',
+        body:
+            'profile=${profile.wireValue}&mode=off&replace=${replace ? 1 : 0}',
+      );
       return;
     }
     await _perform((generation) async {
@@ -2655,22 +2711,16 @@ class MimiVentController extends ChangeNotifier {
   Future<void> forceTest({bool replace = false}) async {
     if (nasMqttActive) {
       final duration = settings?.manualExhaustMs ?? 180000;
-      _beginPending('启动强制排风');
-      _applyWifiOptimistic(
-          mode: 'force_test',
-          phase: 'exhausting',
-          fan: true,
-          remainingMs: duration,
-          durationMs: duration);
-      try {
-        await _nasMqttWrite('/api/test-fan',
-            'profile=${profile.wireValue}&replace=${replace ? 1 : 0}');
-      } catch (_) {
-        unawaited(_refreshNasSnapshot().catchError((_) {}));
-        rethrow;
-      } finally {
-        _endPending();
-      }
+      await _runNasOptimisticControl(
+        actionLabel: '启动强制排风',
+        mode: 'force_test',
+        phase: 'exhausting',
+        fan: true,
+        remainingMs: duration,
+        durationMs: duration,
+        path: '/api/test-fan',
+        body: 'profile=${profile.wireValue}&replace=${replace ? 1 : 0}',
+      );
       return;
     }
     await _perform((generation) async {
@@ -2784,18 +2834,26 @@ class MimiVentController extends ChangeNotifier {
     if (nasMqttActive) {
       // 与 SettingsStore.cpp 的 production/dev 默认时序保持一致。
       final defaults = profile == TimingProfile.dev
-          ? const TimingSettings(
+          ? TimingSettings(
               startupCooldownMs: 5000,
               leaveConfirmMs: 0,
               autoExhaustMs: 10000,
               manualExhaustMs: 10000,
-              pauseMs: 10000)
-          : const TimingSettings(
+              pauseMs: 10000,
+              activityMinDurationMs: 10000,
+              activityMinTriggers: 2,
+              supportsActivityValidation:
+                  settings?.supportsActivityValidation ?? false)
+          : TimingSettings(
               startupCooldownMs: 30000,
               leaveConfirmMs: 30000,
               autoExhaustMs: 120000,
               manualExhaustMs: 60000,
-              pauseMs: 300000);
+              pauseMs: 300000,
+              activityMinDurationMs: 10000,
+              activityMinTriggers: 2,
+              supportsActivityValidation:
+                  settings?.supportsActivityValidation ?? false);
       await _saveNasSettings(defaults, '重置时间设置');
       return;
     }

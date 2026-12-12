@@ -316,13 +316,35 @@ class WifiBindingController extends ChangeNotifier {
       'pauseMs',
     ];
     final values = <String, int>{};
+    final hasActivityDuration = source.containsKey('activityMinDurationMs');
+    final hasActivityTriggers = source.containsKey('activityMinTriggers');
+    if (hasActivityDuration != hasActivityTriggers) {
+      throw const NasGatewayException(
+          'SETTINGS_UNAVAILABLE', '网关状态快照中的活动确认设置不完整');
+    }
     for (final key in keys) {
       final value = source[key];
       if (value is! num || !value.isFinite || value.toInt() != value) {
         throw const NasGatewayException(
-            'SETTINGS_UNAVAILABLE', 'NAS 状态快照缺少完整的设备设置');
+            'SETTINGS_UNAVAILABLE', '网关状态快照缺少完整的设备设置');
       }
       values[key] = value.toInt();
+    }
+    for (final key in ['activityMinDurationMs', 'activityMinTriggers']) {
+      final value = source[key];
+      if (value == null) continue;
+      if (value is! num || !value.isFinite || value.toInt() != value) {
+        throw const NasGatewayException(
+            'SETTINGS_UNAVAILABLE', '网关状态快照中的活动确认设置无效');
+      }
+      values[key] = value.toInt();
+    }
+    if (hasActivityDuration &&
+        (!const {5000, 10000, 30000, 60000}
+                .contains(values['activityMinDurationMs']) ||
+            !const {1, 2, 3, 5, 10}.contains(values['activityMinTriggers']))) {
+      throw const NasGatewayException(
+          'SETTINGS_UNAVAILABLE', '网关状态快照中的活动确认设置超出范围');
     }
     return values;
   }
@@ -400,14 +422,19 @@ class WifiBindingController extends ChangeNotifier {
               'REQUEST_UNKNOWN', '上次设置保存结果仍待确认，本次仅查询原请求，没有再次发送。');
         }
         final requestId = randomId(uuid: true);
-        final body = 'profile=production'
-            '&startupCooldownMs=${values['startupCooldownMs']}'
-            '&leaveConfirmMs=${values['leaveConfirmMs']}'
-            '&autoExhaustMs=${values['autoExhaustMs']}'
-            '&manualExhaustMs=${values['manualExhaustMs']}'
-            '&pauseMs=${values['pauseMs']}';
-        if (!await NasPendingRequestStore.save(
-            preferences, binding, requestId)) {
+        final body = 'profile=production&${<String, int>{
+          'startupCooldownMs': values['startupCooldownMs']!,
+          'leaveConfirmMs': values['leaveConfirmMs']!,
+          'autoExhaustMs': values['autoExhaustMs']!,
+          'manualExhaustMs': values['manualExhaustMs']!,
+          'pauseMs': values['pauseMs']!,
+          if (values.containsKey('activityMinDurationMs'))
+            'activityMinDurationMs': values['activityMinDurationMs']!,
+          if (values.containsKey('activityMinTriggers'))
+            'activityMinTriggers': values['activityMinTriggers']!,
+        }.entries.map((entry) => '${entry.key}=${entry.value}').join('&')}';
+        if (!await NasPendingRequestStore.save(preferences, binding, requestId,
+            path: '/api/settings', body: body)) {
           throw StateError('无法保存设置请求，暂未发送，请稍后重试');
         }
         hasPendingControl = true;
@@ -420,7 +447,7 @@ class WifiBindingController extends ChangeNotifier {
         if (result == null) {
           await _clearPending(binding, requestId);
           throw const NasGatewayException(
-              'GATEWAY_UNAVAILABLE', 'NAS 网关未启用或不可达，请连接蓝牙修改设置');
+              'GATEWAY_UNAVAILABLE', '网关未启用或不可达，请连接蓝牙修改设置');
         }
         if (result.body['resultUnknown'] == true ||
             result.body['error'] == 'GATEWAY_RESULT_UNKNOWN') {
@@ -432,12 +459,19 @@ class WifiBindingController extends ChangeNotifier {
               'REQUEST_UNKNOWN', '设置可能已保存，结果暂未确认。请刷新状态，不要重复提交。');
         }
         if (result.statusCode != 200) {
-          if (result.body['commandPublished'] == false ||
-              result.body['resultUnknown'] != true) {
-            await _clearPending(binding, requestId);
-          }
           final code =
               result.body['error']?.toString() ?? 'HTTP_${result.statusCode}';
+          final isConflict = code == 'REQUEST_ID_CONFLICT';
+          if (!isConflict &&
+              result.body['resultUnknown'] != true &&
+              (result.commandOutcomeKnown ||
+                  result.body['commandPublished'] == false)) {
+            await _clearPending(binding, requestId);
+          }
+          if (isConflict) {
+            throw const NasGatewayException(
+                'REQUEST_UNKNOWN', '设置请求标识冲突，原请求结果未确认，请刷新状态后重试');
+          }
           throw NasGatewayException(
               code,
               code == 'INVALID_SETTINGS'
@@ -479,8 +513,8 @@ class WifiBindingController extends ChangeNotifier {
               'REQUEST_UNKNOWN', '上次控制结果仍待确认，本次仅查询结果，未发送新控制。请检查设备状态。');
         }
         final requestId = randomId(uuid: true);
-        if (!await NasPendingRequestStore.save(
-            preferences, binding, requestId)) {
+        if (!await NasPendingRequestStore.save(preferences, binding, requestId,
+            path: path, body: body)) {
           throw StateError('无法保存控制请求，暂未发送，请稍后重试');
         }
         hasPendingControl = true;
@@ -499,7 +533,7 @@ class WifiBindingController extends ChangeNotifier {
           if (gatewayResult == null) {
             await _clearPending(binding, requestId);
             throw const NasGatewayException(
-                'GATEWAY_UNAVAILABLE', 'NAS MQTT 网关未启用或不可达，请连接蓝牙控制设备');
+                'GATEWAY_UNAVAILABLE', 'MQTT 网关 网关未启用或不可达，请连接蓝牙控制设备');
           }
           if (gatewayResult.body['gatewayHttpStatus'] is int) {
             if (gatewayResult.body['resultUnknown'] == true) {
@@ -507,16 +541,6 @@ class WifiBindingController extends ChangeNotifier {
               throw const NasGatewayException(
                   'REQUEST_UNKNOWN', '控制可能已执行，结果暂未确认。请查询设备状态，无需重复操作。');
             }
-            await _clearPending(binding, requestId);
-            if (gatewayResult.body['commandPublished'] == false ||
-                gatewayResult.body['error'] == 'GATEWAY_UNAVAILABLE') {
-              throw const NasGatewayException(
-                  'GATEWAY_UNAVAILABLE', 'NAS MQTT 网关不可达，控制未发送。请连接蓝牙控制设备');
-            }
-            throw NasGatewayException(
-              'NAS_GATEWAY_REJECTED',
-              'NAS 网关拒绝了控制请求（HTTP ${gatewayResult.body['gatewayHttpStatus']}）',
-            );
           }
           result = gatewayResult;
         } on TimeoutException {
@@ -536,8 +560,33 @@ class WifiBindingController extends ChangeNotifier {
             throw const NasGatewayException(
                 'REQUEST_UNKNOWN', '旧请求内容无法核验，执行结果待确认，请查询设备状态，不要直接重试。');
           }
-          if (!['REQUEST_UNKNOWN', 'REQUEST_IN_PROGRESS'].contains(code)) {
+          if (code == 'REQUEST_ID_CONFLICT') {
+            throw const NasGatewayException(
+                'REQUEST_UNKNOWN', '控制请求标识冲突，原请求可能仍在执行，已保留待确认记录，请核对设备状态。');
+          }
+          if (result.body['resultUnknown'] != true &&
+              (result.commandOutcomeKnown ||
+                  result.body['commandPublished'] == false) &&
+              !['REQUEST_UNKNOWN', 'REQUEST_IN_PROGRESS'].contains(code)) {
             await _clearPending(binding, requestId);
+          }
+          if (code == 'DEVICE_OFFLINE' || code == 'DEVICE_STATE_UNCONFIRMED') {
+            final message = result.body['message'];
+            throw NasGatewayException(
+              code,
+              message is String && message.trim().isNotEmpty
+                  ? message
+                  : code == 'DEVICE_STATE_UNCONFIRMED'
+                      ? '尚未收到设备实时状态，控制未发送。请刷新设备状态或使用蓝牙控制'
+                      : '设备当前离线，控制未发送。请检查设备电源与网络，或使用蓝牙控制',
+            );
+          }
+          if (code == 'GATEWAY_UNAVAILABLE' || code == 'MQTT_UNAVAILABLE') {
+            throw const NasGatewayException(
+                'GATEWAY_UNAVAILABLE', 'MQTT 网关不可达，控制未发送。请检查网关连接或使用蓝牙控制');
+          }
+          if (code == 'DEVICE_CONTROL_BUSY') {
+            throw NasGatewayException(code, '设备正在处理另一条控制请求，请稍后再操作');
           }
           throw NasGatewayException(
             code,
@@ -550,9 +599,9 @@ class WifiBindingController extends ChangeNotifier {
                   'DEDUP_UNAVAILABLE': '设备存储不足，无法安全去重，暂时不能控制',
                   'DEDUP_WINDOW_FULL': '近期操作较多，设备正在保留执行记录，请稍后再操作',
                   'RATE_LIMITED': '操作过于频繁，请稍后重试',
-                  'NAS_GATEWAY_REJECTED': 'NAS 网关拒绝了控制请求，请检查网关授权或配置',
+                  'NAS_GATEWAY_REJECTED': '网关拒绝了控制请求，请检查网关授权或配置',
                 }[code] ??
-                '设备未完成 NAS MQTT 控制（$code）',
+                '设备未完成 MQTT 网关控制（$code）',
           );
         }
         await _acceptApplied(binding, requestId);
@@ -594,7 +643,7 @@ class WifiBindingController extends ChangeNotifier {
         pendingRequestAgeEstimated = false;
         _pendingRequestCreatedAtMs = null;
         if (requestId == null) {
-          controlNotice = '当前没有待确认的 NAS MQTT 控制请求。';
+          controlNotice = '当前没有待确认的 MQTT 网关控制请求。';
           return;
         }
         controlNotice = '已结束上次结果确认；下次点击将发送新的控制。';
@@ -614,7 +663,7 @@ class WifiBindingController extends ChangeNotifier {
       }
       if (gatewayResult == null) {
         throw const NasGatewayException(
-            'GATEWAY_QUERY_UNAVAILABLE', 'NAS 网关查询未成功；原请求仍保留，本次没有发送新控制。');
+            'GATEWAY_QUERY_UNAVAILABLE', '网关查询未成功；原请求仍保留，本次没有发送新控制。');
       }
       final result = gatewayResult;
       if (result.statusCode == 404 || result.body['error'] == 'UNKNOWN') {
@@ -623,7 +672,7 @@ class WifiBindingController extends ChangeNotifier {
       }
       if (result.statusCode != 200) {
         throw NasGatewayException('GATEWAY_QUERY_FAILED',
-            'NAS 网关查询失败（HTTP ${result.statusCode}）；原请求仍保留。');
+            '网关查询失败（HTTP ${result.statusCode}）；原请求仍保留。');
       }
       final statusText = result.body['status']?.toString();
       if (statusText == 'applied') {
@@ -653,10 +702,10 @@ class WifiBindingController extends ChangeNotifier {
       rethrow;
     } catch (_) {
       throw const NasGatewayException(
-          'GATEWAY_QUERY_UNAVAILABLE', 'NAS 网关查询未成功；原请求仍保留，本次没有发送新控制。');
+          'GATEWAY_QUERY_UNAVAILABLE', '网关查询未成功；原请求仍保留，本次没有发送新控制。');
     }
     throw const NasGatewayException(
-        'GATEWAY_QUERY_FAILED', 'NAS 网关未返回有效的上次请求结果；原请求仍保留，本次没有发送新控制。');
+        'GATEWAY_QUERY_FAILED', '网关未返回有效的上次请求结果；原请求仍保留，本次没有发送新控制。');
   }
 
   Future<Map<String, dynamic>> checkedRead(WifiBinding binding) async {
@@ -674,14 +723,14 @@ class WifiBindingController extends ChangeNotifier {
       throw NasGatewayException(
         code,
         code == 'READ_GRANT_REQUIRED'
-            ? 'NAS 尚未验证此设备的只读授权；请先连接蓝牙同步或重新绑定'
+            ? '网关尚未验证此设备的只读授权；请先连接蓝牙同步或重新绑定'
             : code == 'STATE_UNAVAILABLE'
-                ? 'NAS 当前没有设备状态快照，请确认设备 MQTT 在线'
-                : 'NAS 网关拒绝读取设备状态（$code）',
+                ? '网关当前没有设备状态快照，请确认设备 MQTT 在线'
+                : '网关拒绝读取设备状态（$code）',
       );
     }
     throw const NasGatewayException(
-        'GATEWAY_UNAVAILABLE', 'NAS 网关未启用或不可达，请连接蓝牙读取设备状态');
+        'GATEWAY_UNAVAILABLE', '网关未启用或不可达，请连接蓝牙读取设备状态');
   }
 
   Future<void> read(String host) => run(() async {
@@ -710,9 +759,10 @@ class WifiBindingController extends ChangeNotifier {
   Future<void> bind() => run(_bindInternal);
 
   /// 供已处于 [run] 事务中的扫码导入流程复用，避免嵌套 run 因 busy 直接跳过绑定。
-  Future<void> bindWithinCurrentOperation() => _bindInternal();
+  Future<void> bindWithinCurrentOperation({String? setupSecret}) =>
+      _bindInternal(gatewaySecret: setupSecret);
 
-  Future<void> _bindInternal() async {
+  Future<void> _bindInternal({String? gatewaySecret}) async {
     if (!secureStoreReady) {
       records = await store.load();
       secureStoreReady = true;
@@ -721,8 +771,9 @@ class WifiBindingController extends ChangeNotifier {
     if (network['connected'] != true) {
       throw StateError('设备尚未连接 WiFi，请先完成配网');
     }
-    final device = network['deviceId'];
-    if (device is! String) throw StateError('设备未返回稳定身份');
+    final rawDevice = network['deviceId'];
+    if (rawDevice is! String) throw StateError('设备未返回稳定身份');
+    final device = rawDevice.toLowerCase();
 
     final checkpoints = await store.loadPendingSetups();
     Map<String, dynamic>? checkpoint;
@@ -762,7 +813,8 @@ class WifiBindingController extends ChangeNotifier {
     }
 
     final appInstanceId = await _appInstanceId();
-    final window = await gatewayTransport.openSetupWindow();
+    final window =
+        await gatewayTransport.openSetupWindow(setupSecret: gatewaySecret);
     final setupId = window['setupId']?.toString();
     final setupSecret = window['setupSecret']?.toString();
     if (setupId == null || setupSecret == null) {
@@ -979,6 +1031,47 @@ class WifiBindingController extends ChangeNotifier {
     final setupId = checkpoint['setupId'] as String?;
     final sessionToken = checkpoint['sessionToken'] as String?;
     final transactionId = checkpoint['transactionId'] as String?;
+    if (error is NasGatewayException && error.code == 'SETUP_SESSION_INVALID') {
+      Map<String, dynamic>? liveService;
+      try {
+        liveService = await request('wifi.service.status');
+      } catch (_) {
+        try {
+          await _saveSetupCheckpoint(checkpoint);
+        } catch (_) {}
+        throw StateError(
+            '原网关配置会话已失效（setupId=$setupId, transactionId=$transactionId），且暂时无法读取设备安全授权状态；请连接蓝牙核对后再试');
+      }
+      final hasMatchingCandidate = transactionId != null &&
+          liveService['candidateTransactionId'] == transactionId;
+      if (hasMatchingCandidate) {
+        try {
+          await request('wifi.service.cancel',
+              extra: {'transactionId': transactionId});
+          await store.clearPendingSetup(device);
+        } catch (_) {
+          try {
+            await _saveSetupCheckpoint(checkpoint);
+          } catch (_) {}
+          throw StateError(
+              '原网关配置会话已失效，设备仍保留未确认候选（事务：$transactionId）；请连接蓝牙取消候选后再重新配置');
+        }
+        throw StateError('原网关配置会话已失效，已安全取消未确认候选授权（保留既有有效授权）；请重新发起服务配置');
+      }
+      if (liveService['state'] == 'active') {
+        try {
+          await _saveSetupCheckpoint(checkpoint);
+        } catch (_) {}
+        final activeSvc = liveService['serviceId'] ?? 'unknown';
+        throw StateError(
+            '原网关配置会话已失效，但设备当前已存在有效服务授权（serviceId=$activeSvc，断点事务：$transactionId）；已保留诊断断点，请核对当前授权后再决定保留或重置');
+      }
+      if (liveService['state'] == 'unconfigured' &&
+          liveService['candidateTransactionId'] == null) {
+        await store.clearPendingSetup(device);
+        throw StateError('原网关配置会话已失效且设备处于未配置状态，已清理旧断点；请重新开始服务配置');
+      }
+    }
     var activated = const {
       'device_activated',
       'verified',
@@ -1026,8 +1119,11 @@ class WifiBindingController extends ChangeNotifier {
     final preferences = await SharedPreferences.getInstance();
     const key = 'mimivent.gateway.app_instance_id.v1';
     final existing = preferences.getString(key);
-    if (existing != null && RegExp(r'^[0-9a-f]{32}$').hasMatch(existing)) {
-      return existing;
+    if (existing != null &&
+        RegExp(r'^[0-9a-f]{32}$', caseSensitive: false).hasMatch(existing)) {
+      final normalized = existing.toLowerCase();
+      if (normalized != existing) await preferences.setString(key, normalized);
+      return normalized;
     }
     final generated = randomId();
     await preferences.setString(key, generated);
@@ -1113,15 +1209,60 @@ class WifiBindingController extends ChangeNotifier {
         final device = network['deviceId'];
         if (device is! String) throw StateError('设备未返回稳定身份');
         final binding = selected;
-        // 先清设备侧，再清 Gateway。若 BLE 清除失败，现有网关凭据仍可重试；
-        // 不能先撤销手机凭据，否则 BLE 中断后会失去恢复 Gateway 的授权。
-        await request('wifi.service.clear', extra: {
-          'confirm': 'CLEAR_SERVICE',
-        });
-        if (binding != null && binding.deviceId == device) {
-          final gatewayReset = await gatewayTransport.resetDeviceAuth(binding);
-          if (!gatewayReset) {
-            throw StateError('设备服务授权已清除，但 NAS 授权记录尚未同步清除。请保持蓝牙连接后重试重置。');
+        if (binding == null || binding.deviceId != device) {
+          throw StateError('本机没有当前设备的网关授权，请先用加入码恢复授权后再重置。');
+        }
+        final prefs = await SharedPreferences.getInstance();
+        final key = 'mimivent.reset.v1.$device.${binding.tokenId}';
+        final config = await gatewayTransport.loadConfig();
+        final saved = prefs.getString(key);
+        Map<String, dynamic> pending;
+        if (saved == null) {
+          await gatewayTransport.listApps(binding);
+          final current = await request('wifi.service.status');
+          pending = {
+            'requestId': randomId(uuid: true),
+            'url': config['url'],
+            'pin': config['certificatePin'],
+            'credentialId': current['credentialId'],
+            'candidateCredentialId': current['candidateCredentialId'],
+            'candidateTransactionId': current['candidateTransactionId'],
+          };
+          if (!await prefs.setString(key, jsonEncode(pending))) {
+            throw StateError('无法保存重置进度，未清除设备授权。');
+          }
+        } else {
+          pending = Map<String, dynamic>.from(jsonDecode(saved) as Map);
+        }
+        if (pending['url'] != config['url'] ||
+            pending['pin'] != config['certificatePin'] ||
+            pending['requestId'] is! String) {
+          throw StateError('网关配置已改变，请恢复原网关后继续确认重置。');
+        }
+        final requestId = pending['requestId'] as String;
+        final receipt = await gatewayTransport.resetReceipt(binding, requestId);
+        if (receipt == null) {
+          throw StateError('无法确认网关重置结果；设备及本机记录已保留，请恢复原网关连接后重试。');
+        }
+        if (!receipt) {
+          final current = await request('wifi.service.status');
+          final active = current['credentialId'];
+          if (active != null && active != pending['credentialId']) {
+            throw StateError('设备授权已变化，已停止重置；请核对当前设备及网关。');
+          }
+          if ((current['candidateCredentialId'] != null &&
+                  current['candidateCredentialId'] !=
+                      pending['candidateCredentialId']) ||
+              (current['candidateTransactionId'] != null &&
+                  current['candidateTransactionId'] !=
+                      pending['candidateTransactionId'])) {
+            throw StateError('设备候选授权已变化，已停止重置；请核对当前设备及网关。');
+          }
+          await request('wifi.service.clear',
+              extra: {'confirm': 'CLEAR_SERVICE'});
+          if (!await gatewayTransport.resetDeviceAuth(binding,
+              requestId: requestId)) {
+            throw StateError('设备服务授权已清除，网关结果尚未确认；请保持蓝牙连接后重试重置。');
           }
         }
         final remaining = records
@@ -1129,6 +1270,7 @@ class WifiBindingController extends ChangeNotifier {
             .toList(growable: false);
         await persist(remaining);
         await store.clearPendingSetup(device);
+        await prefs.remove(key);
         selected = remaining.isEmpty ? null : remaining.first;
         status = null;
         error = null;

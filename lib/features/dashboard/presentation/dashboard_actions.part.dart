@@ -201,11 +201,13 @@ extension _DashboardActionSection on _DashboardPageState {
   Future<int?> _pickTime(
       {required String title,
       required int current,
-      required bool allowZero}) async {
-    final options = timeOptions
+      required bool allowZero,
+      List<TimeOption>? options}) async {
+    final availableOptions = (options ?? timeOptions)
         .where((option) => allowZero || option.milliseconds != 0)
         .toList();
-    var selected = options.indexWhere((item) => item.milliseconds == current);
+    var selected =
+        availableOptions.indexWhere((item) => item.milliseconds == current);
     if (selected < 0) selected = 0;
     return showModalBottomSheet<int>(
       context: context,
@@ -243,8 +245,8 @@ extension _DashboardActionSection on _DashboardPageState {
                 SizedBox(
                   width: 68,
                   child: FilledButton(
-                    onPressed: () =>
-                        Navigator.pop(context, options[selected].milliseconds),
+                    onPressed: () => Navigator.pop(
+                        context, availableOptions[selected].milliseconds),
                     style: FilledButton.styleFrom(
                       minimumSize: const Size(68, 40),
                       padding: EdgeInsets.zero,
@@ -268,7 +270,7 @@ extension _DashboardActionSection on _DashboardPageState {
                   ),
                 ),
                 onSelectedItemChanged: (index) => selected = index,
-                children: options
+                children: availableOptions
                     .map((item) => Center(
                           child: Text(item.label,
                               style: const TextStyle(
@@ -285,10 +287,10 @@ extension _DashboardActionSection on _DashboardPageState {
   }
 
   Future<void> _editSetting(String key, String title, int value,
-      {bool allowZero = false}) async {
+      {bool allowZero = false, List<TimeOption>? options}) async {
     if (!await _requireDeviceConnection() || !mounted) return;
-    final picked =
-        await _pickTime(title: title, current: value, allowZero: allowZero);
+    final picked = await _pickTime(
+        title: title, current: value, allowZero: allowZero, options: options);
     if (picked != null) await c.updateSetting(key, picked);
   }
 
@@ -306,7 +308,7 @@ extension _DashboardActionSection on _DashboardPageState {
     if (!await _requireDeviceConnection() || !mounted) return;
     final accepted = await _confirm(
       title: '重置当前环境配置？',
-      message: '五项时序将恢复到固件默认值并保存到设备。',
+      message: '所有时序和活动确认条件将恢复到固件默认值并保存到设备。',
       detail: '另一环境的时序不会改变。',
       confirm: '重置配置',
     );

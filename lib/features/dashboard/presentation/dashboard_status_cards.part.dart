@@ -352,7 +352,7 @@ extension _DashboardStatusCards on _DashboardPageState {
                 const SizedBox(width: 7),
                 _pill(
                     c.nasMqttActive
-                        ? (c.nasStateStale ? 'NAS 状态缓存' : 'NAS MQTT 在线')
+                        ? (c.nasStateStale ? '网关状态缓存' : 'MQTT 网关在线')
                         : '蓝牙在线',
                     c.nasMqttActive && c.nasStateStale
                         ? MimiVentColors.amber
@@ -665,6 +665,49 @@ extension _DashboardStatusCards on _DashboardPageState {
             allowZero: false, enabled: canEdit),
         _settingRow('临时暂停时长', '暂停到期后恢复自动感应', 'pauseMs', draft.pauseMs,
             allowZero: false, enabled: canEdit),
+        if (draft.supportsActivityValidation) ...[
+          const Padding(
+            padding: EdgeInsets.only(top: 4, bottom: 2),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text('任一条件满足即确认有效活动',
+                  style: TextStyle(
+                      color: MimiVentColors.mint,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600)),
+            ),
+          ),
+          _settingRow(
+            '持续活动时长',
+            'PIR 连续 HIGH 达到时长即确认',
+            'activityMinDurationMs',
+            draft.activityMinDurationMs,
+            allowZero: false,
+            enabled: canEdit,
+            options: const [
+              TimeOption(5000, '5 秒'),
+              TimeOption(10000, '10 秒'),
+              TimeOption(30000, '30 秒'),
+              TimeOption(60000, '1 分钟'),
+            ],
+          ),
+          _settingRow(
+            '30 秒内触发次数',
+            '有效 PIR 上升沿达到次数即确认',
+            'activityMinTriggers',
+            draft.activityMinTriggers,
+            allowZero: false,
+            enabled: canEdit,
+            valueLabel: '${draft.activityMinTriggers} 次',
+            options: const [
+              TimeOption(1, '1 次'),
+              TimeOption(2, '2 次'),
+              TimeOption(3, '3 次'),
+              TimeOption(5, '5 次'),
+              TimeOption(10, '10 次'),
+            ],
+          ),
+        ],
         const Divider(height: 15, color: Color(0x223E514A)),
         LayoutBuilder(builder: (context, constraints) {
           final status = Text(
@@ -712,10 +755,14 @@ extension _DashboardStatusCards on _DashboardPageState {
   }
 
   Widget _settingRow(String title, String description, String key, int value,
-          {required bool allowZero, required bool enabled}) =>
+          {required bool allowZero,
+          required bool enabled,
+          String? valueLabel,
+          List<TimeOption>? options}) =>
       InkWell(
         onTap: enabled
-            ? () => _editSetting(key, title, value, allowZero: allowZero)
+            ? () => _editSetting(key, title, value,
+                allowZero: allowZero, options: options)
             : null,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 11),
@@ -736,7 +783,7 @@ extension _DashboardStatusCards on _DashboardPageState {
                           color: MimiVentColors.muted, fontSize: 10)),
                 ])),
             const SizedBox(width: 8),
-            Text(DurationFormatter.label(value),
+            Text(valueLabel ?? DurationFormatter.label(value),
                 style: TextStyle(
                     color: enabled ? MimiVentColors.mint : MimiVentColors.muted,
                     fontWeight: FontWeight.w700,
@@ -762,9 +809,9 @@ extension _DashboardStatusCards on _DashboardPageState {
         error.contains('蓝牙未连接') ||
         error.contains('连接已断开');
     final title = pendingNasControl
-        ? 'NAS MQTT 控制待确认'
+        ? 'MQTT 网关控制待确认'
         : nasMqttControl
-            ? 'NAS MQTT 控制失败'
+            ? 'MQTT 网关控制失败'
             : connectionLost
                 ? '蓝牙连接已断开'
                 : c.connected
@@ -780,7 +827,7 @@ extension _DashboardStatusCards on _DashboardPageState {
     final detail = pendingNasControl
         ? '上一条控制结果尚未核实（$ageText）。本次新命令未发送；请核对设备状态后再结束确认。'
         : nasMqttControl
-            ? c.lastError ?? 'NAS MQTT 控制未完成，请检查 NAS 网关和设备状态。'
+            ? c.lastError ?? 'MQTT 网关控制未完成，请检查网关和设备状态。'
             : connectionLost
                 ? '本次操作未执行，请重新连接设备。'
                 : c.connected
@@ -846,7 +893,7 @@ extension _DashboardStatusCards on _DashboardPageState {
                     pendingNasControl
                         ? '处理确认'
                         : nasMqttControl
-                            ? '查看 NAS'
+                            ? '查看网关'
                             : '重新连接',
                     style: const TextStyle(
                         fontSize: 10, fontWeight: FontWeight.w700)),

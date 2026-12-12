@@ -257,6 +257,9 @@ class TimingSettings {
     required this.autoExhaustMs,
     required this.manualExhaustMs,
     required this.pauseMs,
+    this.activityMinDurationMs = 10000,
+    this.activityMinTriggers = 2,
+    this.supportsActivityValidation = false,
   });
 
   final int startupCooldownMs;
@@ -264,8 +267,30 @@ class TimingSettings {
   final int autoExhaustMs;
   final int manualExhaustMs;
   final int pauseMs;
+  final int activityMinDurationMs;
+  final int activityMinTriggers;
+  final bool supportsActivityValidation;
 
   factory TimingSettings.fromJson(Map<String, dynamic> json) {
+    final hasActivityDuration = json.containsKey('activityMinDurationMs');
+    final hasActivityTriggers = json.containsKey('activityMinTriggers');
+    if (hasActivityDuration != hasActivityTriggers) {
+      throw const FormatException('活动确认设置字段不完整');
+    }
+    final activityDuration = hasActivityDuration
+        ? _requiredDuration(json, 'activityMinDurationMs')
+        : 10000;
+    if (hasActivityDuration &&
+        !const {5000, 10000, 30000, 60000}.contains(activityDuration)) {
+      throw FormatException('活动持续时间超出固件允许选项：$activityDuration');
+    }
+    final activityTriggers = hasActivityTriggers
+        ? _requiredUnsignedInt(json, 'activityMinTriggers')
+        : 2;
+    if (hasActivityTriggers &&
+        !const {1, 2, 3, 5, 10}.contains(activityTriggers)) {
+      throw FormatException('活动触发次数超出固件允许选项：$activityTriggers');
+    }
     return TimingSettings(
       startupCooldownMs: _requiredDuration(json, 'startupCooldownMs'),
       leaveConfirmMs: _requiredDuration(
@@ -276,16 +301,26 @@ class TimingSettings {
       autoExhaustMs: _requiredDuration(json, 'autoExhaustMs'),
       manualExhaustMs: _requiredDuration(json, 'manualExhaustMs'),
       pauseMs: _requiredDuration(json, 'pauseMs'),
+      activityMinDurationMs: activityDuration,
+      activityMinTriggers: activityTriggers,
+      supportsActivityValidation: hasActivityDuration,
     );
   }
 
-  Map<String, int> toJson() => {
-        'startupCooldownMs': startupCooldownMs,
-        'leaveConfirmMs': leaveConfirmMs,
-        'autoExhaustMs': autoExhaustMs,
-        'manualExhaustMs': manualExhaustMs,
-        'pauseMs': pauseMs,
-      };
+  Map<String, int> toJson() {
+    final result = <String, int>{
+      'startupCooldownMs': startupCooldownMs,
+      'leaveConfirmMs': leaveConfirmMs,
+      'autoExhaustMs': autoExhaustMs,
+      'manualExhaustMs': manualExhaustMs,
+      'pauseMs': pauseMs,
+    };
+    if (supportsActivityValidation) {
+      result['activityMinDurationMs'] = activityMinDurationMs;
+      result['activityMinTriggers'] = activityMinTriggers;
+    }
+    return result;
+  }
 
   String toFormBody() =>
       toJson().entries.map((entry) => '${entry.key}=${entry.value}').join('&');
@@ -296,6 +331,8 @@ class TimingSettings {
     int? autoExhaustMs,
     int? manualExhaustMs,
     int? pauseMs,
+    int? activityMinDurationMs,
+    int? activityMinTriggers,
   }) =>
       TimingSettings(
         startupCooldownMs: startupCooldownMs ?? this.startupCooldownMs,
@@ -303,6 +340,10 @@ class TimingSettings {
         autoExhaustMs: autoExhaustMs ?? this.autoExhaustMs,
         manualExhaustMs: manualExhaustMs ?? this.manualExhaustMs,
         pauseMs: pauseMs ?? this.pauseMs,
+        activityMinDurationMs:
+            activityMinDurationMs ?? this.activityMinDurationMs,
+        activityMinTriggers: activityMinTriggers ?? this.activityMinTriggers,
+        supportsActivityValidation: supportsActivityValidation,
       );
 }
 
@@ -352,12 +393,16 @@ class DeviceStatus {
   final String? minimumAppVersion;
   final Set<String> capabilities;
   final int? gattVersion;
+
   /// >= 2 表示固件支持 /api/stats/range；缺省视为不支持。
   final int? statsRangeApiVersion;
+
   /// 内部落盘格式（5）。OTA 安装门槛用它，不是 statisticsSchema。
   final int? storageSchema;
+
   /// 本固件能读的最低落盘格式（4）。
   final int? minReadableStorageSchema;
+
   /// 设备固定时区偏移（秒）；范围查询必须原样带上。
   final int? tzOffsetSeconds;
 
@@ -463,7 +508,9 @@ class DeviceStatus {
     }
     final storageSchema = json['storageSchema'];
     if (storageSchema != null &&
-        (storageSchema is! int || storageSchema < 0 || storageSchema > 0xFFFF)) {
+        (storageSchema is! int ||
+            storageSchema < 0 ||
+            storageSchema > 0xFFFF)) {
       throw const FormatException('设备状态字段 storageSchema 类型无效');
     }
     final minReadableStorageSchema = json['minReadableStorageSchema'];

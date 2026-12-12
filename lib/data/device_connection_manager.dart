@@ -24,7 +24,7 @@ class DeviceConnectionManager extends ChangeNotifier {
     if (_connecting && channel == DeviceChannel.none) return '正在连接设备…';
     switch (channel) {
       case DeviceChannel.nasMqtt:
-        return 'NAS MQTT 控制';
+        return 'MQTT 网关控制';
       case DeviceChannel.ble:
         return '蓝牙控制';
       case DeviceChannel.none:
@@ -33,8 +33,8 @@ class DeviceConnectionManager extends ChangeNotifier {
   }
 
   String get detail {
-    if (_ble && _nasMqtt) return 'NAS MQTT 控制，蓝牙可用';
-    if (_nasMqtt) return 'NAS MQTT 控制 · 已连接';
+    if (_ble && _nasMqtt) return 'MQTT 网关控制，蓝牙可用';
+    if (_nasMqtt) return 'MQTT 网关控制 · 已连接';
     if (_ble) return '蓝牙控制 · 已连接';
     return '没有可用的控制通道';
   }

@@ -17,6 +17,10 @@ class SettingsDraft {
           'autoExhaustMs' => this.value.copyWith(autoExhaustMs: value),
           'manualExhaustMs' => this.value.copyWith(manualExhaustMs: value),
           'pauseMs' => this.value.copyWith(pauseMs: value),
+          'activityMinDurationMs' =>
+            this.value.copyWith(activityMinDurationMs: value),
+          'activityMinTriggers' =>
+            this.value.copyWith(activityMinTriggers: value),
           _ => this.value,
         },
       );

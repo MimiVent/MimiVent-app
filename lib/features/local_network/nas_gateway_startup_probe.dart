@@ -26,19 +26,19 @@ Future<NasGatewaySnapshot?> probeNasGatewayStartup({
         final result = await transport.tryReadState(binding);
         if (result == null) {
           onError?.call(const NasGatewayException(
-              'GATEWAY_UNAVAILABLE', 'NAS 网关未启用或不可达'));
+              'GATEWAY_UNAVAILABLE', '网关未启用或不可达'));
           continue;
         }
         if (result.statusCode != 200) {
           onError?.call(NasGatewayException(
               result.body['error']?.toString() ?? 'GATEWAY_READ_FAILED',
-              'NAS 状态不可用'));
+              '网关状态不可用'));
           continue;
         }
         if (result.body['deviceId'] != binding.deviceId ||
             result.body['bindingState'] != 'active') {
           onError?.call(
-              const NasGatewayException('DEVICE_MISMATCH', 'NAS 快照身份与本地绑定不匹配'));
+              const NasGatewayException('DEVICE_MISMATCH', '网关快照身份与本地绑定不匹配'));
           continue;
         }
         if (result.body['stale'] != false ||

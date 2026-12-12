@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'wifi_binding.dart';
@@ -30,19 +33,28 @@ class NasPendingRequestStore {
   static String estimatedAgeKeyFor(String deviceId, String tokenId) =>
       '${createdAtKeyFor(deviceId, tokenId)}.estimated';
 
+  static String pathKey(WifiBinding binding) =>
+      '${key(binding)}.path';
+
+  static String digestKey(WifiBinding binding) =>
+      '${key(binding)}.digest';
+
+  static String computeDigest(String path, String body) =>
+      sha256.convert(utf8.encode('$path\n$body')).toString();
+
   /// 读取并迁移旧版本主控制器写入的 key；冲突时保留两条记录并拒绝猜测。
   static Future<String?> read(
       SharedPreferences preferences, WifiBinding binding) async {
     final current = preferences.getString(key(binding));
     final legacy = preferences.getString(legacyKey(binding));
     if (current != null && legacy != null && current != legacy) {
-      throw StateError('发现不一致的 NAS MQTT 待确认请求，请先核对设备状态');
+      throw StateError('发现不一致的网关 MQTT 待确认请求，请先核对设备状态');
     }
     final requestId = current ?? legacy;
     if (requestId == null) return null;
     if (current == null &&
         !await preferences.setString(key(binding), requestId)) {
-      throw StateError('无法迁移 NAS MQTT 待确认记录，请勿重复操作');
+      throw StateError('无法迁移网关 MQTT 待确认记录，请勿重复操作');
     }
     if (legacy != null) await preferences.remove(legacyKey(binding));
     if (preferences.getInt(createdAtKey(binding)) == null) {
@@ -55,10 +67,17 @@ class NasPendingRequestStore {
 
   static Future<bool> save(
       SharedPreferences preferences, WifiBinding binding, String requestId,
-      {int? createdAtMs}) async {
+      {int? createdAtMs, String? path, String? body}) async {
     if (!await preferences.setString(key(binding), requestId)) return false;
     await preferences.setInt(createdAtKey(binding),
         createdAtMs ?? DateTime.now().millisecondsSinceEpoch);
+    if (path != null && body != null) {
+      await preferences.setString(pathKey(binding), path);
+      await preferences.setString(digestKey(binding), computeDigest(path, body));
+    } else {
+      await preferences.remove(pathKey(binding));
+      await preferences.remove(digestKey(binding));
+    }
     // 清理旧键是附带动作：存储层拒绝删除时不能让保存本身失败，
     // 否则调用方会把「已成功写入待确认记录」误报成控制未发送。
     try {
@@ -69,6 +88,13 @@ class NasPendingRequestStore {
     }
     return preferences.getString(key(binding)) == requestId;
   }
+
+  static String? readPath(SharedPreferences preferences, WifiBinding binding) =>
+      preferences.getString(pathKey(binding));
+
+  static String? readDigest(
+          SharedPreferences preferences, WifiBinding binding) =>
+      preferences.getString(digestKey(binding));
 
   static int? ageMs(SharedPreferences preferences, WifiBinding binding,
       {int? nowMs}) {
@@ -102,6 +128,8 @@ class NasPendingRequestStore {
       legacyKey(binding),
       createdAtKey(binding),
       estimatedAgeKey(binding),
+      pathKey(binding),
+      digestKey(binding),
     ]) {
       if (!preferences.containsKey(target)) continue;
       try {

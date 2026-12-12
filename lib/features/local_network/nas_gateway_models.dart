@@ -31,6 +31,6 @@ String timeSyncSourceLabel(Object? source) => switch (source) {
 void validateGatewayReadDeviceId(
     Map<String, dynamic> envelope, String expectedDeviceId) {
   if (envelope['deviceId'] != expectedDeviceId) {
-    throw const NasGatewayException('DEVICE_MISMATCH', 'NAS 查询返回了其他设备的数据');
+    throw const NasGatewayException('DEVICE_MISMATCH', '网关查询返回了其他设备的数据');
   }
 }

@@ -51,11 +51,21 @@ extension _DashboardConnectionSection on _DashboardPageState {
     if (switchToMqtt == true) await widget.onSwitchToNasMqtt?.call();
   }
 
-  Future<void> _openFirmwareUpdate() => Navigator.of(context).push<void>(
-        MaterialPageRoute(
-          builder: (_) => FirmwareUpdatePage(ble: c.ble),
-        ),
-      );
+  Future<void> _openFirmwareUpdate() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => FirmwareUpdatePage(ble: c.ble),
+      ),
+    );
+    if (!mounted || c.nasMqttActive || c.bluetoothControlReady) return;
+    final device = c.ble.connectedDevice;
+    if (device == null) return;
+    try {
+      await c.connect(device);
+    } catch (error) {
+      if (mounted) _toast('升级后同步设备失败：$error');
+    }
+  }
 
   Future<void> _openWifiProvisioning() async {
     final switchToMqtt = await Navigator.of(context).push<bool>(
