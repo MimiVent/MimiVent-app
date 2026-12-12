@@ -50,3 +50,26 @@ bool freshGatewayState(int? code, Map<String, dynamic>? body,
     body['bindingState'] == 'active' &&
     body['stale'] == false &&
     body['stateFreshness'] == 'fresh';
+
+/// 蓝牙断开时保留重试机会，换设备时清空仅存于内存的配置码。
+class PendingGatewaySetup {
+  NasSetupConfig? _config;
+  String? _device;
+  NasSetupConfig? get config => _config;
+
+  void remember(NasSetupConfig value, String? device) {
+    _config = value;
+    _device = device;
+  }
+
+  void connectedTo(String? device) {
+    if (device == null || _config == null) return;
+    _device ??= device;
+    if (device != _device) clear();
+  }
+
+  void clear() {
+    _device = null;
+    _config = null;
+  }
+}

@@ -13,6 +13,9 @@ import 'nas_setup_config.dart';
 import 'nas_setup_qr_scanner_page.dart';
 import 'device_gateway_state.dart';
 import 'gateway_setup_flow.dart';
+import 'gateway_overview.dart';
+import 'gateway_settings.dart';
+import 'gateway_setup_guide.dart';
 import 'wifi_binding_controller.dart';
 import 'wifi_binding.dart';
 
@@ -75,12 +78,9 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
     final id = widget.ble.isConnected ? widget.ble.connectedDeviceId : null;
     if (id != _bleId) {
       _bleId = id;
+      _pendingSetup.connectedTo(id);
       _bleSession++;
-      _gatewayAccessGeneration++;
-      _gatewayAccessChecking = false;
-      _gatewayAccessValid = false;
-      _gatewayAccessRejected = false;
-      _gatewayAccessMessage = null;
+      _invalidateGatewayAccess();
       _nasMqttStateReady = false;
       if (id != null) _scheduleRefresh();
       mqttStatus = null;
@@ -89,7 +89,8 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
   }
 
   Map<String, String>? gatewayConfig;
-  NasSetupConfig? _pendingNasSetupConfig;
+  final _pendingSetup = PendingGatewaySetup();
+  NasSetupConfig? get _pendingNasSetupConfig => _pendingSetup.config;
   bool _nasMqttStateReady = false;
   bool _managingApps = false;
   bool _gatewayAccessChecking = false;
@@ -267,8 +268,8 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
       _gatewayAccessMessage = valid
           ? '网关授权已验证'
           : rejected
-              ? '此手机的 网关授权已清除或失效，请先重新加入/绑定'
-              : '暂时无法验证 网关授权，可检查网关后重试';
+              ? '此手机的网关授权已清除或失效，请先重新加入/绑定'
+              : '暂时无法验证网关授权，可检查网关后重试';
     });
     if (showFeedback) {
       TopToast.show(
@@ -301,6 +302,8 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
     }
     setState(() {
       _gatewayAccessChecking = false;
+      _gatewayAccessDeviceId = binding.deviceId;
+      _gatewayAccessTokenId = binding.tokenId;
       if (refreshedMqttStatus != null) mqttStatus = refreshedMqttStatus;
       if (valid) {
         _gatewayAccessValid = true;
@@ -310,7 +313,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
       } else if (rejected) {
         _gatewayAccessValid = false;
         _gatewayAccessRejected = true;
-        _gatewayAccessMessage = '此手机的 网关授权已清除或失效，请先重新加入/绑定';
+        _gatewayAccessMessage = '此手机的网关授权已清除或失效，请先重新加入/绑定';
       } else {
         _gatewayAccessMessage = '未取得当前设备的实时状态，请检查网关和设备连接';
       }
@@ -596,7 +599,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
               Align(
                 alignment: Alignment.centerLeft,
                 child: TextButton.icon(
-                  onPressed: showNasSetupGuide,
+                  onPressed: () => showNasSetupGuide(context),
                   icon: const Icon(Icons.help_outline),
                   label: const Text('不知道地址或证书指纹？查看配置说明'),
                 ),
@@ -624,8 +627,10 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
           enabled: enabled,
         );
         gatewayConfig = await controller.gatewayTransport.loadConfig();
-        if (mounted) setState(() {});
         if (mounted) {
+          _pendingSetup.clear();
+          controller.status = null;
+          unawaited(_refreshGatewayAccess());
           TopToast.show(context, '网关设置已保存');
         }
       } on FormatException catch (error) {
@@ -774,7 +779,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
             _gatewayAccessValid = false;
             _gatewayAccessRejected = error.code == 'AUTH_REQUIRED';
             _gatewayAccessMessage = error.code == 'AUTH_REQUIRED'
-                ? '此手机的 网关授权已清除或失效，请先重新加入/绑定'
+                ? '此手机的网关授权已清除或失效，请先重新加入/绑定'
                 : '网关仍启用了旧版管理员限制，请更新 Gateway 后重试';
           });
         }
@@ -852,6 +857,11 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
         certificatePin: certificatePin,
         enabled: true,
       );
+      _pendingSetup.clear();
+      _invalidateGatewayAccess();
+      gatewayConfig = await controller.gatewayTransport.loadConfig();
+      if (!mounted) return;
+      setState(() {});
       final appInstanceId = await localAppInstanceId();
       final issued = await controller.gatewayTransport.redeemInvite(
         inviteCode: inviteCode,
@@ -938,6 +948,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
     bool sameSession() =>
         mounted && session == _bleSession && widget.ble.isConnected;
     _nasMqttStateReady = false;
+    final target = _bleId;
     await controller.run(
         () => runGatewaySetup(
               config: config,
@@ -959,7 +970,9 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                   certificatePin: config.certificatePin,
                   enabled: true,
                 );
-                _pendingNasSetupConfig = config;
+                _pendingSetup.remember(config, target);
+                _pendingSetup.connectedTo(_bleId);
+                _invalidateGatewayAccess();
                 gatewayConfig = await controller.gatewayTransport.loadConfig();
               },
               configure: () async {
@@ -977,7 +990,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                 if (!sameSession() || !mqttSetupReady(current)) return;
                 final binding = await _ensureCurrentPhoneBinding(config);
                 if (!sameSession()) return;
-                _pendingNasSetupConfig = null;
+                _pendingSetup.clear();
                 _nasMqttStateReady = await _waitForFreshNasState(binding);
               },
             ),
@@ -1096,6 +1109,11 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
       final body = result?.body;
       if (freshGatewayState(result?.statusCode, body,
           deviceId: binding.deviceId, tokenId: binding.tokenId)) {
+        _gatewayAccessDeviceId = binding.deviceId;
+        _gatewayAccessTokenId = binding.tokenId;
+        _gatewayAccessValid = true;
+        _gatewayAccessRejected = false;
+        _gatewayAccessMessage = '网关授权和设备状态均可用';
         controller.status = body;
         controller.changed();
         return true;
@@ -1203,7 +1221,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
             Align(
               alignment: Alignment.centerLeft,
               child: TextButton.icon(
-                onPressed: showNasSetupGuide,
+                onPressed: () => showNasSetupGuide(context),
                 icon: const Icon(Icons.help_outline),
                 label: const Text('在哪里查看 MQTT 账号？'),
               ),
@@ -1264,58 +1282,25 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
     }
   }
 
-  Future<void> showNasSetupGuide() => showDialog<void>(
-        context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('首次配置需要准备什么'),
-          content: const SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text('优先使用网关配置码',
-                    style: TextStyle(fontWeight: FontWeight.w700)),
-                SizedBox(height: 4),
-                Text(
-                    '先连接设备蓝牙并完成 WiFi 配网，再扫码或导入图片。配置码包含密码，请勿公开分享。添加另一部手机请使用成员邀请。'),
-                SizedBox(height: 12),
-                Text('家庭 NAS：在同一局域网打开 https://NAS局域网IP:8444/setup 获取配置码。'),
-                SizedBox(height: 12),
-                Text('远程网关：请管理员在服务器生成远程配置码，安全传到手机，导入后删除图片。无需部署 NAS。'),
-                SizedBox(height: 20),
-                Text('手动配置 NAS'),
-                SizedBox(height: 8),
-                Text('1. NAS 局域网地址',
-                    style: TextStyle(fontWeight: FontWeight.w700)),
-                SizedBox(height: 4),
-                Text(
-                    '先在 NAS 部署 MimiVent Gateway 和 MQTT Broker，并确认手机、NAS、设备在可互访的网络中。到飞牛网络设置查看网关 的局域网 IPv4。网关地址格式为 https://NAS-IP:8444；设备 MQTT 地址通常使用同一个 IP，端口 1883。不要使用 FN Connect 远程网址。'),
-                SizedBox(height: 16),
-                Text('2. HTTPS 证书指纹',
-                    style: TextStyle(fontWeight: FontWeight.w700)),
-                SizedBox(height: 4),
-                Text('在 NAS 的 MimiVent 部署目录执行（路径按实际安装位置调整）：'),
-                SizedBox(height: 6),
-                SelectableText(
-                    'openssl x509 -in tls/cert.pem -outform DER | sha256sum'),
-                SizedBox(height: 4),
-                Text('复制输出的 64 位十六进制 SHA-256 值。'),
-                SizedBox(height: 16),
-                Text('3. MQTT 用户名和密码',
-                    style: TextStyle(fontWeight: FontWeight.w700)),
-                SizedBox(height: 4),
-                Text(
-                    '从 NAS 部署配置的 .env 中取得 MQTT_USERNAME / MQTT_PASSWORD，并确认 Mosquitto 使用相同账号。它不是 NAS 管理员账号，也不要把密码发到公开 issue。App 通过蓝牙把凭据写入设备；App 本身不直接连接 Broker。'),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('知道了')),
-          ],
-        ),
-      );
+  void _invalidateGatewayAccess() {
+    _gatewayAccessGeneration++;
+    _gatewayAccessChecking = false;
+    _gatewayAccessValid = false;
+    _gatewayAccessRejected = false;
+    _gatewayAccessMessage = null;
+    controller.status = null;
+  }
+
+  Future<void> _bindSavedGateway() async {
+    final session = _bleSession;
+    if (!await confirm('绑定此设备', '请确认蓝牙连接的是要绑定的设备，将使用已保存的网关进行授权。') ||
+        !mounted ||
+        session != _bleSession ||
+        !widget.ble.isConnected) return;
+    await controller.bind();
+    if (!mounted || session != _bleSession || controller.error != null) return;
+    await _refreshGatewayAccess();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1354,112 +1339,12 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
             child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text('首次使用请连接蓝牙、配置 WiFi，再导入网关配置码。已有其他手机绑定时，可使用成员邀请。',
-                      style: Theme.of(context).textTheme.bodyMedium),
-                  const SizedBox(height: 12),
-                  FilledButton.icon(
-                    onPressed: c.busy ? null : importNasSetupQr,
-                    icon: const Icon(Icons.qr_code_scanner),
-                    label: const Text('扫码或选择图片，快速配置网关'),
-                  ),
-                  const SizedBox(height: 8),
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    onPressed:
-                        canGenerateJoinCode ? () => showJoinCode(b) : null,
-                    icon: const Icon(Icons.person_add_alt),
-                    label: const Text('生成加入二维码（给另一部手机）'),
-                  ),
-                  if (!canGenerateJoinCode)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 2, bottom: 4),
-                      child: Text(
-                        b == null || b.state != 'active'
-                            ? '完成设备服务授权后，已授权手机才能生成邀请。'
-                            : _gatewayAccessChecking
-                                ? '正在验证网关权限…'
-                                : !gatewayAuthorized
-                                    ? (_gatewayAccessMessage ??
-                                        '请先验证此手机的 网关授权。')
-                                    : '网关暂未确认此手机的访问权限，请先验证 网关授权。',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                    ),
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    onPressed: c.busy ? null : joinWithCode,
-                    icon: const Icon(Icons.group_add),
-                    label: const Text('用加入码加入已有服务'),
-                  ),
-                  const SizedBox(height: 8),
-                  // P2：服务授权由 App 经网关 API 建立，不再依赖首配二维码。
-                  OutlinedButton.icon(
-                    onPressed: c.busy || !widget.ble.isConnected
-                        ? null
-                        : () async {
-                            await controller.bind();
-                            if (!mounted || !context.mounted) return;
-                            await _refreshGatewayAccess(
-                                binding: controller.selected);
-                            if (!mounted || !context.mounted) return;
-                            final ok = controller.error == null &&
-                                controller.selected?.state == 'active';
-                            TopToast.show(
-                                context,
-                                ok
-                                    ? '服务授权已建立，网关控制通道已就绪'
-                                    : (controller.error ?? '配置未完成'));
-                            setState(() {});
-                          },
-                    icon: const Icon(Icons.link),
-                    label: const Text('直接配置（使用已保存的网关）'),
-                  ),
-                  if (!widget.ble.isConnected)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6),
-                      child: Text('未连接蓝牙时可先保存网关地址。配置码仅暂存在本页，退出后需重新导入。',
-                          style: Theme.of(context).textTheme.bodySmall),
-                    ),
-                  if (_pendingNasSetupConfig != null)
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text('二维码配置已暂存于当前页面'),
-                            const SizedBox(height: 4),
-                            const Text(
-                                '蓝牙若在扫码后断开，重新连接设备即可重试；无需再次扫描。退出此页面后，为保护密码不会保留这份临时配置。'),
-                            const SizedBox(height: 8),
-                            FilledButton.tonalIcon(
-                              onPressed: c.busy || !widget.ble.isConnected
-                                  ? null
-                                  : applyPendingNasMqttConfig,
-                              icon: Icon(widget.ble.isConnected
-                                  ? Icons.bluetooth_connected
-                                  : Icons.bluetooth_disabled),
-                              label: Text(widget.ble.isConnected
-                                  ? '通过蓝牙重试 MQTT 配置'
-                                  : '请先连接蓝牙，再重试 MQTT 配置'),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      onPressed: showNasSetupGuide,
-                      icon: const Icon(Icons.help_outline),
-                      label: const Text('网关地址、证书和 MQTT 账号从哪里找'),
-                    ),
-                  ),
                   if (c.records.length > 1)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 12),
                       // 用字符串键而不是对象值：避免同值多 item 与对象引用比较的断言。
                       child: DropdownButtonFormField<String>(
+                        isExpanded: true,
                         key: ValueKey('device-selector-${c.records.length}'),
                         value: b == null || !c.records.any((r) => r == b)
                             ? null
@@ -1490,123 +1375,23 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                               },
                       ),
                     ),
-                  _setupStepCard(
-                    number: '1',
-                    icon: Icons.wifi,
-                    title: '设备联网与手机绑定',
-                    subtitle: b == null
-                        ? '先让设备接入 2.4 GHz 家庭 WiFi，再用蓝牙连接并绑定此手机。'
-                        : '当前设备：${b.deviceId.substring(0, 8)} · '
-                            '${b.state == 'active' ? '本机已绑定' : '本机授权需恢复'}',
-                    action: Wrap(
-                      alignment: WrapAlignment.end,
-                      spacing: 8,
-                      children: [
-                        if (b == null && widget.ble.isConnected)
-                          FilledButton.tonalIcon(
-                            onPressed: c.busy
-                                ? null
-                                : () async {
-                                    if (await confirm('绑定此设备',
-                                            '确认手机当前通过蓝牙连接的是要添加的 MimiVent 设备？') &&
-                                        mounted) {
-                                      await c.bind();
-                                    }
-                                  },
-                            icon: const Icon(Icons.bluetooth),
-                            label: const Text('检查 WiFi 并绑定'),
-                          ),
-                        if (b != null &&
-                            b.state != 'active' &&
-                            widget.ble.isConnected)
-                          FilledButton.tonalIcon(
-                            onPressed: c.busy
-                                ? null
-                                : () async {
-                                    if (await confirm('恢复此设备绑定',
-                                            '确认手机当前通过蓝牙连接的是要恢复的 MimiVent 设备？') &&
-                                        mounted) {
-                                      await c.bind();
-                                    }
-                                  },
-                            icon: const Icon(Icons.bluetooth),
-                            label: const Text('恢复手机绑定'),
-                          ),
-                        if (widget.onOpenWifiProvisioning != null)
-                          TextButton.icon(
-                            onPressed:
-                                c.busy ? null : widget.onOpenWifiProvisioning,
-                            icon: const Icon(Icons.wifi),
-                            label: const Text('配置设备 WiFi'),
-                          ),
-                      ],
-                    ),
-                  ),
-                  if (b == null && !widget.ble.isConnected)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 56, bottom: 8),
-                      child: Text('请返回主页连接设备蓝牙，再继续绑定或配置 MQTT。',
-                          style: Theme.of(context).textTheme.bodySmall),
-                    ),
-                  _setupStepCard(
-                    number: '2',
-                    icon: Icons.hub_outlined,
-                    title: '设备连接网关',
-                    subtitle: deviceGateway.message,
-                    action: FilledButton.tonalIcon(
-                      onPressed: c.busy || !widget.ble.isConnected
-                          ? null
-                          : configureMqtt,
-                      icon: const Icon(Icons.bluetooth),
-                      label: Text(deviceGateway.action),
-                    ),
-                  ),
-                  if (!widget.ble.isConnected)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 56, bottom: 8),
-                      child: Text('配置设备 MQTT 需要先在主页连接蓝牙。',
-                          style: Theme.of(context).textTheme.bodySmall),
-                    ),
-                  _setupStepCard(
-                    number: '3',
-                    icon: Icons.router_outlined,
-                    title: 'App 连接网关',
-                    subtitle: gateway == null || !gatewayConfigured
-                        ? '请导入家庭 NAS 或远程网关配置码，也可手动填写地址和证书指纹。'
-                        : gatewayEnabled
-                            ? '配置已保存：${gateway['url']}。读取状态可验证是否连通。'
-                            : '配置已保存但未启用：${gateway['url']}',
-                    action: FilledButton.tonalIcon(
-                      onPressed: c.busy ? null : configureNasGateway,
-                      icon: const Icon(Icons.tune),
-                      label: Text(gatewayEnabled ? '修改网关设置' : '设置网关'),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  OutlinedButton.icon(
-                    onPressed:
+                  GatewayOverview(
+                    device: b?.deviceId.substring(0, 8),
+                    channel: deviceGateway,
+                    active: b?.state == 'active',
+                    busy: c.busy,
+                    checking: _gatewayAccessChecking,
+                    rejected: accessMatches && _gatewayAccessRejected,
+                    accessMessage: accessMatches ? _gatewayAccessMessage : null,
+                    pendingSetup: _pendingNasSetupConfig != null,
+                    onScan: importNasSetupQr,
+                    onJoin: joinWithCode,
+                    onRetry: applyPendingNasMqttConfig,
+                    onVerify:
                         canVerifyGateway ? () => _verifyNasState(b) : null,
-                    icon: _gatewayAccessChecking
-                        ? const SizedBox.square(
-                            dimension: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.sync),
-                    label: const Text('验证手机授权并读取设备状态'),
                   ),
-                  if (_gatewayAccessMessage != null)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: Text(
-                        _gatewayAccessMessage!,
-                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                              color: _gatewayAccessRejected
-                                  ? Theme.of(context).colorScheme.error
-                                  : null,
-                            ),
-                      ),
-                    ),
-                  if (s != null)
+                  const SizedBox(height: 12),
+                  if (s != null && s['deviceId'] == b?.deviceId && b != null)
                     Card(
                       child: Padding(
                         padding: const EdgeInsets.all(16),
@@ -1616,9 +1401,11 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                             Row(children: [
                               const Icon(Icons.check_circle_outline),
                               const SizedBox(width: 8),
-                              Text('设备状态已从网关读取',
-                                  style:
-                                      Theme.of(context).textTheme.titleSmall),
+                              Expanded(
+                                  child: Text('上次读取的设备状态',
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .titleSmall)),
                             ]),
                             const SizedBox(height: 8),
                             Text('风机：${s['fan'] == true ? '运行' : '待机'}  ·  '
@@ -1670,41 +1457,66 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                       ),
                     ),
                   const SizedBox(height: 8),
+                  if (b?.state == 'active')
+                    ExpansionTile(
+                      key: const PageStorageKey('gateway-members'),
+                      leading: const Icon(Icons.group_outlined),
+                      title: const Text('家庭成员'),
+                      subtitle: const Text('邀请手机加入或管理已有授权'),
+                      children: [
+                        ListTile(
+                            title: const Text('生成成员邀请二维码'),
+                            onTap: canGenerateJoinCode
+                                ? () => showJoinCode(b)
+                                : null),
+                        ListTile(
+                            title: const Text('使用成员邀请加入'),
+                            onTap: c.busy ? null : joinWithCode),
+                        ListTile(
+                            title: const Text('管理已授权手机'),
+                            subtitle: Text(
+                                gatewayAuthorized ? '查看成员或撤销访问权限' : '请先验证手机授权'),
+                            onTap: c.busy || _managingApps || !gatewayAuthorized
+                                ? null
+                                : manageClients),
+                      ],
+                    ),
+                  GatewaySettings(
+                    channel: deviceGateway,
+                    address: gatewayConfigured ? (gateway?['url']) : null,
+                    enabled: gatewayEnabled,
+                    onWifi: c.busy ? null : widget.onOpenWifiProvisioning,
+                    onScan: c.busy ? null : importNasSetupQr,
+                    onBind:
+                        c.busy || !widget.ble.isConnected || !gatewayConfigured
+                            ? null
+                            : _bindSavedGateway,
+                    onBroker: c.busy || !widget.ble.isConnected
+                        ? null
+                        : configureMqtt,
+                    onGateway: c.busy ? null : configureNasGateway,
+                    onHelp: () => showNasSetupGuide(context),
+                  ),
                   ExpansionTile(
+                    key: const PageStorageKey('gateway-recovery'),
                     leading: const Icon(Icons.build_outlined),
-                    title: const Text('绑定管理与恢复（高级）'),
-                    subtitle: const Text('撤销手机授权、清理本机记录等少用操作'),
+                    title: const Text('绑定与恢复'),
+                    subtitle: const Text('恢复绑定、移除记录或重置授权'),
                     childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
                     children: [
                       if (b != null)
                         ListTile(
                           contentPadding: EdgeInsets.zero,
                           title: const Text('绑定状态'),
-                          subtitle: Text(b.state == 'active'
-                              ? '此手机已授权'
-                              : '授权状态：${b.state}'),
+                          subtitle:
+                              Text(gatewayAuthorized ? '手机授权已验证' : '本机记录尚未验证'),
                           trailing: TextButton(
                             onPressed: c.busy || !widget.ble.isConnected
                                 ? null
-                                : () async {
-                                    if (await confirm(
-                                            '绑定或恢复此设备', '请确认当前蓝牙连接的是要管理的设备。') &&
-                                        mounted) {
-                                      await c.bind();
-                                    }
-                                  },
+                                : _bindSavedGateway,
                             child: const Text('绑定 / 恢复'),
                           ),
                         ),
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('管理已授权手机'),
-                        subtitle: const Text('每部已加入的手机都可以邀请或撤销成员'),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: c.busy || _managingApps || !gatewayAuthorized
-                            ? null
-                            : manageClients,
-                      ),
                       if (b != null)
                         ListTile(
                           contentPadding: EdgeInsets.zero,
@@ -1752,55 +1564,8 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                     ],
                   ),
                   const SizedBox(height: 8),
-                  Text('主页负责日常控制；本页用于联网、绑定和 网关连接设置。固件升级仍通过蓝牙完成。',
+                  Text('固件升级请在首页连接蓝牙后操作。',
                       style: Theme.of(context).textTheme.bodySmall),
                 ])));
   }
-
-  Widget _setupStepCard({
-    required String number,
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    Widget? action,
-  }) =>
-      Card(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  CircleAvatar(
-                    radius: 18,
-                    child: Text(number,
-                        style: const TextStyle(fontWeight: FontWeight.w700)),
-                  ),
-                  const SizedBox(width: 12),
-                  Icon(icon, size: 21),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(title,
-                            style: Theme.of(context).textTheme.titleSmall),
-                        const SizedBox(height: 4),
-                        Text(subtitle,
-                            style: Theme.of(context).textTheme.bodySmall),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              if (action != null) ...[
-                const SizedBox(height: 8),
-                Align(alignment: Alignment.centerRight, child: action),
-              ],
-            ],
-          ),
-        ),
-      );
 }

@@ -94,4 +94,29 @@ void main() {
       expect(valid({...data, ...diff}), isFalse);
     }
   });
+
+  const config = NasSetupConfig(
+      host: 'example.invalid',
+      gatewayPort: 8444,
+      certificatePin: '',
+      mqttPort: 1883,
+      mqttUsername: '',
+      mqttPassword: '');
+  test('暂存配置仅允许原设备断线重连', () {
+    final pending = PendingGatewaySetup()..remember(config, 'A');
+    pending.connectedTo(null);
+    pending.connectedTo('A');
+    expect(pending.config, same(config));
+    pending.connectedTo('B');
+    expect(pending.config, isNull);
+    pending.connectedTo('A');
+    expect(pending.config, isNull);
+  });
+  test('离线导入的配置码关联首次连接设备', () {
+    final pending = PendingGatewaySetup()..remember(config, null);
+    pending.connectedTo('A');
+    expect(pending.config, same(config));
+    pending.connectedTo('B');
+    expect(pending.config, isNull);
+  });
 }
