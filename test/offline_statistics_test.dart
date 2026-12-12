@@ -510,6 +510,40 @@ void main() {
     controller.dispose();
     log.dispose();
   });
+  for (final synced in [true, false]) {
+    testWidgets('小屏大字显示时间设置，统计区分真实零值与未校时（校时 $synced）', (tester) async {
+      tester.view.physicalSize = const Size(320, 700);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final controller = MimiVentController(
+          appVersionOverride: '0.7.2',
+          bleManager: _OfflineBle(),
+          deviceRepository: _Repository()..timeSynced = synced);
+      final log = AppDiagnosticsLog();
+      await controller.connect(BluetoothDevice.fromId('demo'));
+      await tester.pumpWidget(MaterialApp(
+          theme: buildMimiVentTheme(),
+          home: MediaQuery(
+              data: const MediaQueryData(
+                  size: Size(320, 700), textScaler: TextScaler.linear(1.4)),
+              child: DashboardPage(controller: controller, diagnostics: log))));
+      await tester.tap(find.text('时间设置').last);
+      await tester.pump();
+      expect(find.text('离开确认时间'), findsOneWidget);
+      expect(find.text('保存'), findsOneWidget);
+      await tester.tap(find.text('统计'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('风机累计运行'), synced ? findsOneWidget : findsNothing);
+      expect(find.textContaining('设备时间未校准'),
+          synced ? findsNothing : findsOneWidget);
+      expect(find.text('感应活动段'), synced ? findsOneWidget : findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      controller.dispose();
+      log.dispose();
+    });
+  }
 }
 
 Map<String, Object> _cachedPreferences() => {
@@ -579,6 +613,7 @@ class _OfflineBle extends MimiVentBleManager {
 class _Repository implements DeviceRepository {
   int calls = 0;
   String? datasetEpoch;
+  bool timeSynced = true;
   bool running = false;
   bool truncated = false;
 
@@ -589,6 +624,7 @@ class _Repository implements DeviceRepository {
     calls++;
     return {
       'range': range,
+      'timeSynced': timeSynced,
       if (datasetEpoch != null) 'dataEpoch': datasetEpoch,
       if (datasetEpoch != null) 'statisticsSchema': 4,
       'runtimeSeconds': 0,

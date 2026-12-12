@@ -331,17 +331,17 @@ extension _DashboardMainSections on _DashboardPageState {
           const SizedBox(height: 14),
         ],
         _profileBar(status),
-        const SizedBox(height: 16),
-        _sectionHeader('时间设置', '${c.profile.label}独立保存'),
-        const SizedBox(height: 6),
-        const Text('调整冷静期、离开确认和排风时长；修改后点击保存写入设备。',
-            style: TextStyle(
-                color: MimiVentColors.muted, fontSize: 12, height: 1.5)),
-        const SizedBox(height: 14),
+        const SizedBox(height: 10),
         _settingsCard(settings, !c.profileMatches),
         const SizedBox(height: 14),
-        _runtimeCard(status),
-        const SizedBox(height: 14),
+        const Divider(height: 1, color: Colors.white12),
+        ExpansionTile(
+          key: const PageStorageKey('running-details'),
+          tilePadding: const EdgeInsets.symmetric(horizontal: 4),
+          title: const Text('查看当前运行配置'),
+          children: [_runtimeCard(status)],
+        ),
+        const SizedBox(height: 12),
         _diagnosticsEntry(),
         const SizedBox(height: 12),
         Center(child: _deviceMetaRow(status)),
@@ -388,7 +388,7 @@ extension _DashboardMainSections on _DashboardPageState {
 
   /// 版本号放在设置页末尾，方便排查固件与 App 是否匹配。
   Widget _deviceMetaRow(DeviceStatus status) => Text(
-        'App v$_appVersion${_appBuildNumber.isEmpty ? '' : ' ($_appBuildNumber)'}'
+        'App ${_appVersion == '未知' || _appVersion == '读取中' ? '' : 'v'}$_appVersion${_appBuildNumber.isEmpty ? '' : ' ($_appBuildNumber)'}'
         '  ·  固件版本 v${status.firmware}',
         textAlign: TextAlign.center,
         style: const TextStyle(

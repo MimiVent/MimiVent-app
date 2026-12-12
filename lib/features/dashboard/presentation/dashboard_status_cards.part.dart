@@ -4,137 +4,68 @@ part of 'dashboard_page.dart';
 
 extension _DashboardStatusCards on _DashboardPageState {
   Widget _profileBar(DeviceStatus status) {
-    final matchesDevice = status.activeProfile == c.profile;
-    final statusColor =
-        matchesDevice ? MimiVentColors.mint : MimiVentColors.amber;
-
-    return Container(
-      padding: const EdgeInsets.all(13),
-      decoration: BoxDecoration(
-        color: MimiVentColors.surface,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.white.withOpacity(.06)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: statusColor.withOpacity(.12),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(Icons.tune_rounded, size: 17, color: statusColor),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text('运行环境',
-                        style: TextStyle(
-                            fontSize: 13, fontWeight: FontWeight.w700)),
-                    const SizedBox(height: 2),
-                    Text('设备：${status.activeProfile.label}',
-                        style: TextStyle(fontSize: 10, color: statusColor)),
-                  ],
-                ),
-              ),
-              _tagShell(
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      matchesDevice
-                          ? Icons.check_circle_rounded
-                          : Icons.sync_problem_rounded,
-                      size: 10,
-                      color: statusColor,
-                    ),
-                    const SizedBox(width: 3),
-                    Text(matchesDevice ? '已同步' : '未同步',
-                        style: TextStyle(
-                            fontSize: 9,
-                            color: statusColor,
-                            fontWeight: FontWeight.w600)),
-                  ],
-                ),
-                statusColor,
-                backgroundOpacity: .1,
-                borderOpacity: 0,
-              ),
-            ],
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _sectionHeader('时间设置', '当前环境 · ${status.activeProfile.label}'),
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: const Color(0xFF0D1A17),
+            borderRadius: BorderRadius.circular(14),
           ),
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.all(4),
-            decoration: BoxDecoration(
-              color: const Color(0xFF0D1A17),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Row(
-              children: TimingProfile.values.map((profile) {
-                final selected = profile == c.profile;
-                final accent = profile == TimingProfile.dev
-                    ? MimiVentColors.amber
-                    : MimiVentColors.mint;
-                return Expanded(
-                  child: Semantics(
-                    button: true,
-                    selected: selected,
-                    label: '切换到${profile.label}',
-                    child: InkWell(
-                      onTap: c.busy ? null : () => _switchProfile(profile),
-                      borderRadius: BorderRadius.circular(11),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 180),
-                        height: 40,
-                        decoration: BoxDecoration(
-                          color: selected
-                              ? accent.withOpacity(.14)
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(11),
-                          border: selected
-                              ? Border.all(color: accent.withOpacity(.28))
-                              : null,
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              selected
-                                  ? Icons.check_rounded
-                                  : profile == TimingProfile.dev
-                                      ? Icons.code_rounded
-                                      : Icons.auto_awesome_rounded,
-                              size: 15,
-                              color: selected ? accent : MimiVentColors.muted,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              profile.label,
-                              style: TextStyle(
-                                fontSize: 11,
-                                color: selected ? accent : MimiVentColors.muted,
-                                fontWeight: selected
-                                    ? FontWeight.w700
-                                    : FontWeight.w500,
-                              ),
-                            ),
+          child: Row(
+            children: TimingProfile.values.map((profile) {
+              final selected = profile == c.profile;
+              final accent = profile == TimingProfile.dev
+                  ? MimiVentColors.amber
+                  : MimiVentColors.mint;
+              return Expanded(
+                child: Semantics(
+                  button: true,
+                  selected: selected,
+                  label: '切换到${profile.label}',
+                  child: InkWell(
+                    onTap: c.busy ? null : () => _switchProfile(profile),
+                    borderRadius: BorderRadius.circular(11),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      constraints: const BoxConstraints(minHeight: 44),
+                      decoration: BoxDecoration(
+                        color: selected
+                            ? accent.withOpacity(.14)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(11),
+                        border: selected
+                            ? Border.all(color: accent.withOpacity(.28))
+                            : null,
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          if (selected) ...[
+                            Icon(Icons.check_rounded, size: 16, color: accent),
+                            const SizedBox(width: 5),
                           ],
-                        ),
+                          Flexible(
+                              child: Text(
+                            profile.label,
+                            style: TextStyle(
+                                fontSize: 14,
+                                color:
+                                    selected ? accent : MimiVentColors.muted),
+                          )),
+                        ],
                       ),
                     ),
                   ),
-                );
-              }).toList(),
-            ),
+                ),
+              );
+            }).toList(),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
@@ -406,37 +337,38 @@ extension _DashboardStatusCards on _DashboardPageState {
         borderOpacity: .055,
       );
 
-  Widget _sectionHeader(String title, String hint) => Row(children: [
-        Text(title,
-            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
-        const Spacer(),
-        Text(hint,
-            style: const TextStyle(fontSize: 10, color: MimiVentColors.muted)),
-      ]);
+  Widget _sectionHeader(String title, String hint) => Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 10,
+          runSpacing: 4,
+          children: [
+            Text(title,
+                style:
+                    const TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+            Text(hint,
+                style:
+                    const TextStyle(fontSize: 12, color: MimiVentColors.muted))
+          ]);
 
   Widget _settingsCard(TimingSettings settings, bool mismatch) {
     final draft = c.draftSettings ?? settings;
     final canEdit = !mismatch && !c.busy;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(15, 7, 15, 13),
-      decoration: BoxDecoration(
-          color: MimiVentColors.surface,
-          borderRadius: BorderRadius.circular(21),
-          border: Border.all(color: Colors.white.withOpacity(.055))),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Column(children: [
         _settingRow(
             '启动冷静期', '重启后保持风机关闭', 'startupCooldownMs', draft.startupCooldownMs,
             allowZero: false, enabled: canEdit),
-        _settingRow('离开确认时间', 'PIR 连续 LOW 后开始排风', 'leaveConfirmMs',
-            draft.leaveConfirmMs,
+        _settingRow(
+            '离开确认时间', '这段时间内没有活动才开始排风', 'leaveConfirmMs', draft.leaveConfirmMs,
             allowZero: true, enabled: canEdit),
-        _settingRow(
-            '自动排风时长', '自动感应每轮运行时间', 'autoExhaustMs', draft.autoExhaustMs,
+        _settingRow('自动排风时长', '确认离开后开始计时', 'autoExhaustMs', draft.autoExhaustMs,
             allowZero: false, enabled: canEdit),
         _settingRow(
-            '临时排风时长', '点击临时排风后自动停止', 'manualExhaustMs', draft.manualExhaustMs,
+            '临时排风时长', '到时自动停止排风', 'manualExhaustMs', draft.manualExhaustMs,
             allowZero: false, enabled: canEdit),
-        _settingRow('临时暂停时长', '暂停到期后恢复自动感应', 'pauseMs', draft.pauseMs,
+        _settingRow('临时暂停时长', '到时恢复自动感应', 'pauseMs', draft.pauseMs,
             allowZero: false, enabled: canEdit),
         if (draft.supportsActivityValidation) ...[
           const Padding(
@@ -452,7 +384,7 @@ extension _DashboardStatusCards on _DashboardPageState {
           ),
           _settingRow(
             '持续活动时长',
-            'PIR 连续 HIGH 达到时长即确认',
+            '连续感应到活动的时间',
             'activityMinDurationMs',
             draft.activityMinDurationMs,
             allowZero: false,
@@ -466,7 +398,7 @@ extension _DashboardStatusCards on _DashboardPageState {
           ),
           _settingRow(
             '30 秒内触发次数',
-            '有效 PIR 上升沿达到次数即确认',
+            '每次从静止到活动算一次',
             'activityMinTriggers',
             draft.activityMinTriggers,
             allowZero: false,
@@ -484,7 +416,7 @@ extension _DashboardStatusCards on _DashboardPageState {
         const Divider(height: 15, color: Color(0x223E514A)),
         LayoutBuilder(builder: (context, constraints) {
           final status = Text(
-            c.hasUnsavedSettings ? '有未保存的修改' : '设置已同步到设备',
+            c.hasUnsavedSettings ? '修改还没保存' : '已同步',
             style: TextStyle(
               color: c.hasUnsavedSettings
                   ? MimiVentColors.amber
@@ -492,24 +424,27 @@ extension _DashboardStatusCards on _DashboardPageState {
               fontSize: 11,
             ),
           );
-          final actions = Row(mainAxisSize: MainAxisSize.min, children: [
-            TextButton(
-                onPressed: canEdit && !c.busy ? _resetSettings : null,
-                child: const Text('重置')),
-            const SizedBox(width: 5),
-            FilledButton.tonalIcon(
-              onPressed: canEdit && c.hasUnsavedSettings && !c.busy
-                  ? _saveSettings
-                  : null,
-              icon: c.busy
-                  ? const SizedBox(
-                      width: 15,
-                      height: 15,
-                      child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Icon(Icons.save_outlined, size: 16),
-              label: const Text('保存'),
-            ),
-          ]);
+          final actions = Wrap(
+              alignment: WrapAlignment.end,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                TextButton(
+                    onPressed: canEdit && !c.busy ? _resetSettings : null,
+                    child: const Text('重置')),
+                const SizedBox(width: 5),
+                FilledButton.tonalIcon(
+                  onPressed: canEdit && c.hasUnsavedSettings && !c.busy
+                      ? _saveSettings
+                      : null,
+                  icon: c.busy
+                      ? const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(strokeWidth: 2))
+                      : const Icon(Icons.save_outlined, size: 16),
+                  label: const Text('保存'),
+                ),
+              ]);
           final stacked =
               constraints.maxWidth < 380 || AppLayout.usesLargeText(context);
           if (stacked) {
@@ -546,21 +481,21 @@ extension _DashboardStatusCards on _DashboardPageState {
                     children: [
                   Text(title,
                       style: TextStyle(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          fontSize: 16,
                           color:
                               enabled ? Colors.white : MimiVentColors.muted)),
                   const SizedBox(height: 3),
                   Text(description,
                       style: const TextStyle(
-                          color: MimiVentColors.muted, fontSize: 10)),
+                          color: MimiVentColors.muted, fontSize: 12)),
                 ])),
             const SizedBox(width: 8),
             Text(valueLabel ?? DurationFormatter.label(value),
                 style: TextStyle(
                     color: enabled ? MimiVentColors.mint : MimiVentColors.muted,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 12)),
+                    fontWeight: FontWeight.w500,
+                    fontSize: 14)),
             const SizedBox(width: 3),
             const Icon(Icons.chevron_right,
                 color: MimiVentColors.muted, size: 17),

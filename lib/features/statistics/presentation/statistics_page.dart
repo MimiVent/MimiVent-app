@@ -680,9 +680,10 @@ class _StatisticsPageState extends State<StatisticsPage> {
     final data = widget.controller.statisticsFor(_range.wireValue);
     // 固件支持范围查询时，未拿到数据就显示空态——绝不能回落到旧接口：
     // 旧接口没有跨度桶，回落会让黄柱在"有/无"之间闪变。
-    // custom 分支即使还没选日期也必须走空态，否则会回落到 statisticsFor('today')。
+    // 自选日期尚未确定时，不能使用今天的数据。
     final expectRangeOnly = _range == _StatisticsRange.custom ||
         (rangeQuery != null && widget.controller.supportsStatisticsRange);
+    final snapshot = rangeData ?? (expectRangeOnly ? null : data);
     final view = rangeData != null
         ? _StatisticsPreview.fromRange(_range, rangeData,
             currentMode: widget.controller.status?.mode,
@@ -720,12 +721,15 @@ class _StatisticsPageState extends State<StatisticsPage> {
       final compareRange = compareQuery == null
           ? null
           : widget.controller.statisticsRangeFor(compareQuery);
-      if (compareRange != null) {
+      if (compareRange != null && compareRange['timeSynced'] != false) {
         previousView = _StatisticsPreview.fromRange(
             _StatisticsRange.yesterday, compareRange,
             currentMode: widget.controller.status?.mode,
             snapshotOnly: _readOnly);
-      } else if (_yesterdayData != null && _range == _StatisticsRange.today) {
+      } else if (compareRange == null &&
+          _yesterdayData != null &&
+          _yesterdayData!['timeSynced'] != false &&
+          _range == _StatisticsRange.today) {
         // 旧固件只有 today/yesterday 两个 mode，回落到缓存快照。
         previousView = _StatisticsPreview.fromDevice(
             _StatisticsRange.yesterday, _yesterdayData!,
@@ -762,21 +766,29 @@ class _StatisticsPageState extends State<StatisticsPage> {
                             minimumAppVersion:
                                 widget.controller.status!.minimumAppVersion,
                           ),
-                        _pageHeading(),
-                        const SizedBox(height: 4),
-                        _syncStatus(data),
-                        const SizedBox(height: 4),
+                        _syncStatus(snapshot),
+                        const SizedBox(height: 10),
                         _rangePicker(),
                         const SizedBox(height: 8),
                         // MQTT 切回 BLE 时会短暂没有活动连接；范围统计缓存仍有效，
                         // 不能只因旧版 mode 缓存为空就把页面替换成离线空态。
-                        if (_readOnly && data == null && rangeData == null)
-                          _offlineEmptyState()
+                        if (snapshot == null) ...[
+                          if (_readOnly) _offlineEmptyState(),
+                        ] else if (snapshot['timeSynced'] == false)
+                          const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 36),
+                              child: Text('设备时间未校准，暂时无法按日期统计',
+                                  textAlign: TextAlign.center))
                         else ...[
                           _summaryCard(view, comparison),
                           const SizedBox(height: 8),
                           _metricRow(view, comparison),
-                          const SizedBox(height: 10),
+                          const Padding(
+                              padding: EdgeInsets.only(top: 8, bottom: 16),
+                              child: Text('入厕次数根据排风记录估算。',
+                                  style: TextStyle(
+                                      color: MimiVentColors.muted,
+                                      fontSize: 12))),
                           _runtimeChart(view),
                           const SizedBox(height: 10),
                           // 最近三天都能拉到单日明细，显示事件列表；
@@ -800,18 +812,6 @@ class _StatisticsPageState extends State<StatisticsPage> {
                           else
                             _dailyBreakdown(view.days),
                         ],
-                        const SizedBox(height: 4),
-                        const Center(
-                          child: Text(
-                            '感应活动仅代表 PIR 检测到移动，不等同于如厕次数',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: MimiVentColors.muted,
-                              fontSize: 10,
-                              height: 1.4,
-                            ),
-                          ),
-                        ),
                       ],
                     ),
                   ),
@@ -821,36 +821,6 @@ class _StatisticsPageState extends State<StatisticsPage> {
           },
         ));
   }
-
-  Widget _pageHeading() => Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  '使用统计',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 21,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -.3,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  _readOnly ? '查看上次同步快照，日期以卡片显示为准' : '看看 MimiVent 最近的运行情况',
-                  style: const TextStyle(
-                      color: MimiVentColors.muted, fontSize: 11),
-                ),
-              ],
-            ),
-          ),
-          const Icon(Icons.insights_rounded,
-              color: MimiVentColors.mint, size: 20),
-        ],
-      );
 
   Widget _offlineEmptyState() => Container(
         key: const ValueKey('offline-statistics-empty'),
@@ -862,7 +832,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
           Text('此范围暂无缓存',
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
           SizedBox(height: 8),
-          Text('连接设备并查看相应时间范围后，会自动保存统计快照。\n离线模式仅展示已下载的数据。',
+          Text('连接设备后，打开这个时间范围即可保存记录。',
               textAlign: TextAlign.center,
               style: TextStyle(
                   color: MimiVentColors.muted, fontSize: 12, height: 1.6)),
@@ -880,9 +850,9 @@ class _StatisticsPageState extends State<StatisticsPage> {
     final failed = rangeMode
         ? _rangeError != null
         : widget.controller.statisticsFailedFor(_range.wireValue);
-    final cached = rangeMode
-        ? widget.controller.statisticsRangeFor(rangeQuery) != null
-        : widget.controller.statisticsIsCachedFor(_range.wireValue);
+    final hasVisibleData = data != null;
+    final fromCache =
+        !rangeMode && widget.controller.statisticsIsCachedFor(_range.wireValue);
     final cachedAt = rangeMode
         ? widget.controller.statisticsRangeUpdatedAtFor(rangeQuery)
         : widget.controller.statisticsCacheUpdatedAtFor(_range.wireValue);
@@ -890,9 +860,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
         ? ''
         : ' · ${cachedAt.month}/${cachedAt.day} ${cachedAt.hour.toString().padLeft(2, '0')}:${cachedAt.minute.toString().padLeft(2, '0')}';
     final offline = _readOnly;
-    final hasVisibleData = rangeMode
-        ? widget.controller.statisticsRangeFor(rangeQuery) != null
-        : data != null;
+
     // custom 且还没选日期时既没有请求也没有缓存，显示"等待首次同步"是误导。
     final awaitingCustomRange =
         _range == _StatisticsRange.custom && _customQuery == null;
@@ -905,56 +873,22 @@ class _StatisticsPageState extends State<StatisticsPage> {
                     ? '离线缓存 · 更新时间未知'
                     : '离线缓存$cachedAtLabel'
             : failed
-                ? cached
+                ? hasVisibleData
                     ? '同步失败 · 显示上次数据$cachedAtLabel'
                     : '同步暂不可用 · 将自动重试'
                 : loading
-                    ? cached
+                    ? hasVisibleData
                         ? '显示本地缓存 · 正在更新$cachedAtLabel'
                         : '正在同步设备数据'
-                    // 用 cached 而不是 data：range 模式下数据存在 statisticsRangeFor 里，
-                    // data（旧接口快照）恒为 null，用 data 判断会永远显示"等待首次同步"。
-                    : cached
-                        ? '设备数据已同步 · 每 5 分钟刷新'
+                    : hasVisibleData
+                        ? fromCache
+                            ? '上次记录$cachedAtLabel'
+                            : '已同步$cachedAtLabel'
                         : '等待首次同步';
-    final color = failed ? MimiVentColors.amber : MimiVentColors.mint;
-    return SizedBox(
-      height: 24,
-      child: Row(
-        children: [
-          SizedBox(
-            width: 14,
-            height: 14,
-            child: loading
-                ? CircularProgressIndicator(
-                    strokeWidth: 1.7,
-                    valueColor: AlwaysStoppedAnimation<Color>(color),
-                  )
-                : Icon(
-                    offline
-                        ? Icons.offline_bolt_outlined
-                        : failed
-                            ? Icons.sync_problem_rounded
-                            : Icons.cloud_done_rounded,
-                    size: 14,
-                    color: color.withOpacity(hasVisibleData ? .8 : .45),
-                  ),
-          ),
-          const SizedBox(width: 7),
-          Expanded(
-              child: Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: MimiVentColors.muted,
-              fontSize: 10,
-              height: 1,
-            ),
-          )),
-        ],
-      ),
-    );
+    return Text(label,
+        style: TextStyle(
+            fontSize: 13,
+            color: failed ? MimiVentColors.amber : MimiVentColors.muted));
   }
 
   Widget _rangePicker() => Container(
@@ -964,76 +898,83 @@ class _StatisticsPageState extends State<StatisticsPage> {
           borderRadius: BorderRadius.circular(15),
           border: Border.all(color: Colors.white.withOpacity(.055)),
         ),
-        child: Row(
-          children: const [
-            _StatisticsRange.today,
-            _StatisticsRange.yesterday,
-            _StatisticsRange.dayBeforeYesterday,
-            _StatisticsRange.sevenDays,
-            _StatisticsRange.custom,
-          ].map((range) {
-            final selected = range == _range;
-            return Expanded(
-              child: Semantics(
-                button: true,
-                selected: selected,
-                label: _rangeLabel(range),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(11),
-                  onTap: () {
-                    if (range == _StatisticsRange.custom) {
-                      unawaited(_pickCustomRange());
-                      return;
-                    }
-                    setState(() {
-                      _range = range;
-                      _selectedChartIndex = null;
-                      _selectedIntervalGeneration++;
-                      _loadingSelectedIntervalEvents = false;
-                      _selectedIntervalEventsIncomplete = false;
-                      _loadingMoreEvents = false;
-                    });
-                    unawaited(_loadStatistics(useCache: true));
-                  },
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    height: 34,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? MimiVentColors.mint.withOpacity(.15)
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(11),
-                      border: selected
-                          ? Border.all(
-                              color: MimiVentColors.mint.withOpacity(.2))
-                          : null,
-                    ),
-                    child: Text(
-                      _rangeLabel(range),
-                      maxLines: 1,
-                      style: TextStyle(
+        child: LayoutBuilder(builder: (context, box) {
+          final columns =
+              box.maxWidth >= MediaQuery.textScalerOf(context).scale(12) * 22
+                  ? 5
+                  : 3;
+          return Wrap(
+            alignment: WrapAlignment.center,
+            children: const [
+              _StatisticsRange.today,
+              _StatisticsRange.yesterday,
+              _StatisticsRange.dayBeforeYesterday,
+              _StatisticsRange.sevenDays,
+              _StatisticsRange.custom,
+            ].map((range) {
+              final selected = range == _range;
+              return SizedBox(
+                width: box.maxWidth / columns,
+                child: Semantics(
+                  button: true,
+                  selected: selected,
+                  label: _rangeLabel(range),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(11),
+                    onTap: () {
+                      if (range == _StatisticsRange.custom) {
+                        unawaited(_pickCustomRange());
+                        return;
+                      }
+                      setState(() {
+                        _range = range;
+                        _selectedChartIndex = null;
+                        _selectedIntervalGeneration++;
+                        _loadingSelectedIntervalEvents = false;
+                        _selectedIntervalEventsIncomplete = false;
+                        _loadingMoreEvents = false;
+                      });
+                      unawaited(_loadStatistics(useCache: true));
+                    },
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      constraints: const BoxConstraints(minHeight: 44),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
                         color: selected
-                            ? MimiVentColors.mint
-                            : MimiVentColors.muted,
-                        fontSize: 10,
-                        fontWeight:
-                            selected ? FontWeight.w700 : FontWeight.w500,
+                            ? MimiVentColors.mint.withOpacity(.15)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(11),
+                        border: selected
+                            ? Border.all(
+                                color: MimiVentColors.mint.withOpacity(.2))
+                            : null,
+                      ),
+                      child: Text(
+                        _rangeLabel(range),
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: selected
+                              ? MimiVentColors.mint
+                              : MimiVentColors.muted,
+                          fontSize: 12,
+                          fontWeight:
+                              selected ? FontWeight.w700 : FontWeight.w500,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            );
-          }).toList(),
-        ),
+              );
+            }).toList(),
+          );
+        }),
       );
 
   Widget _summaryCard(
           _StatisticsPreview view, _YesterdayComparison? comparison) =>
-      Container(
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-        decoration: _cardDecoration(accent: MimiVentColors.mint),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1082,17 +1023,6 @@ class _StatisticsPageState extends State<StatisticsPage> {
                             fontWeight: FontWeight.w600)),
                   ),
                 ],
-                const Spacer(),
-                Container(
-                  width: 40,
-                  height: 40,
-                  decoration: BoxDecoration(
-                    color: MimiVentColors.mint.withOpacity(.10),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(Icons.air_rounded,
-                      color: MimiVentColors.mint, size: 20),
-                ),
               ],
             ),
             const SizedBox(height: 6),
@@ -1108,27 +1038,26 @@ class _StatisticsPageState extends State<StatisticsPage> {
 
   Widget _metricRow(
           _StatisticsPreview view, _YesterdayComparison? comparison) =>
-      SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(children: [
-          _metricSlot(_metricCard(
-            icon: Icons.air_rounded,
+      LayoutBuilder(builder: (context, box) {
+        final twoColumns =
+            box.maxWidth >= 310 * MediaQuery.textScalerOf(context).scale(1);
+        Widget slot(Widget child) => SizedBox(
+            width: twoColumns ? (box.maxWidth - 16) / 2 : box.maxWidth,
+            child: child);
+        return Wrap(spacing: 16, runSpacing: 12, children: [
+          slot(_metricCard(
             title: '自动排风',
             value: '${view.autoExhaustCount}',
             unit: '次',
-            accent: MimiVentColors.amber,
             comparisonText: comparison?.autoExhaustText,
             comparisonColor: comparison?.autoExhaustColor,
           )),
-          const SizedBox(width: 10),
-          _metricSlot(_metricCard(
-            icon: Icons.wc_rounded,
+          slot(_metricCard(
             title: '预计入厕',
             value: view.toiletEstimateAvailable
                 ? '${view.toiletEstimateCount}'
                 : '—',
             unit: view.toiletEstimateAvailable ? '次' : '',
-            accent: const Color(0xFF8DB8FF),
             // 有对比就占位：缺数据时给"—"而不是省略，
             // 避免同一行卡片有的三行、有的两行。
             comparisonText: comparison == null
@@ -1136,98 +1065,61 @@ class _StatisticsPageState extends State<StatisticsPage> {
                 : (comparison.toiletText ?? _kComparisonPlaceholder),
             comparisonColor: comparison?.toiletColor,
           )),
-          const SizedBox(width: 10),
-          _metricSlot(_metricCard(
-            icon: Icons.timer_outlined,
+          slot(_metricCard(
             title: '平均入厕时间',
             value: view.toiletAverageMain,
             unit: view.toiletAverageUnit,
-            accent: const Color(0xFFB69CFF),
             comparisonText: comparison == null
                 ? null
                 : (comparison.toiletAverageText ?? _kComparisonPlaceholder),
             comparisonColor:
                 comparison?.toiletAverageColor ?? MimiVentColors.muted,
           )),
-          const SizedBox(width: 10),
-          _metricSlot(_metricCard(
-            icon: Icons.motion_photos_on_rounded,
+          slot(_metricCard(
             title: '感应活动段',
             value: '${view.activityCount}',
             unit: '次',
-            accent: MimiVentColors.mint,
             comparisonText: comparison?.activityText,
             comparisonColor: comparison?.activityColor,
           )),
-        ]),
-      );
-
-  Widget _metricSlot(Widget child) => SizedBox(width: 122, child: child);
+        ]);
+      });
 
   Widget _metricCard({
-    required IconData icon,
     required String title,
     required String value,
     required String unit,
-    required Color accent,
     String? comparisonText,
     Color? comparisonColor,
   }) =>
-      Container(
-        padding: const EdgeInsets.all(9),
-        decoration: _cardDecoration(),
-        child: Row(
-          children: [
-            Container(
-              width: 26,
-              height: 26,
-              decoration: BoxDecoration(
-                  color: accent.withOpacity(.11), shape: BoxShape.circle),
-              child: Icon(icon, color: accent, size: 13),
-            ),
-            const SizedBox(width: 7),
-            Expanded(
+      DecoratedBox(
+          decoration: const BoxDecoration(
+              border: Border(top: BorderSide(color: Colors.white12))),
+          child: Padding(
+              padding: const EdgeInsets.fromLTRB(4, 10, 4, 0),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          color: MimiVentColors.muted, fontSize: 9.5)),
-                  const SizedBox(height: 4),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.baseline,
-                    textBaseline: TextBaseline.alphabetic,
-                    children: [
-                      Text(value,
-                          style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 20,
-                              fontWeight: FontWeight.w800,
-                              height: 1)),
-                      const SizedBox(width: 4),
-                      Text(unit,
-                          style: const TextStyle(
-                              color: MimiVentColors.muted, fontSize: 9)),
-                    ],
-                  ),
-                  if (comparisonText != null) ...[
-                    const SizedBox(height: 3),
-                    Text(comparisonText,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                            color: comparisonColor ?? MimiVentColors.muted,
-                            fontSize: 8.5,
-                            fontWeight: FontWeight.w600)),
-                  ],
-                ],
-              ),
-            ),
-          ],
-        ),
-      );
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title,
+                        style: const TextStyle(
+                            color: MimiVentColors.muted, fontSize: 13)),
+                    const SizedBox(height: 4),
+                    Text.rich(TextSpan(
+                        text: value,
+                        style: const TextStyle(
+                            fontSize: 21, fontWeight: FontWeight.w500),
+                        children: [
+                          if (unit.isNotEmpty)
+                            TextSpan(
+                                text: ' $unit',
+                                style: const TextStyle(fontSize: 13))
+                        ])),
+                    if (comparisonText != null)
+                      Text(comparisonText,
+                          style: TextStyle(
+                              color: comparisonColor ?? MimiVentColors.muted,
+                              fontSize: 12)),
+                  ])));
 
   Widget _runtimeChart(_StatisticsPreview view) {
     final selectedIndex =
@@ -2737,10 +2629,8 @@ class _StatisticsPreview {
       runtimeMain: runtimeMain,
       runtimeUnit: runtimeUnit,
       runtimeCaption: json['timeSynced'] == true
-          ? (json['active'] == true
-              ? '风机累计运行时长 · 含当前运行和手动排风'
-              : '风机累计运行时长 · 含手动排风')
-          : '设备时间待校准；校准后回填本次开机以来的统计',
+          ? (json['active'] == true ? '含本次运行和手动排风' : '含手动排风')
+          : '设备未提供校时状态',
       activityCount: _intValue(json['activityCount']),
       autoExhaustCount: _intValue(json['automaticCount']),
       toiletEstimateCount:
