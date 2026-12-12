@@ -487,6 +487,29 @@ void main() {
     controller.dispose();
     diagnostics.dispose();
   });
+  testWidgets('排风时只显示一个倒计时，五个模式首屏可点', (tester) async {
+    tester.view.physicalSize = const Size(360, 740);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final controller = MimiVentController(
+        appVersionOverride: '0.7.2',
+        bleManager: _OfflineBle(),
+        deviceRepository: _Repository()..running = true);
+    final log = AppDiagnosticsLog();
+    await controller.connect(BluetoothDevice.fromId('demo'));
+    await tester.pumpWidget(MaterialApp(
+        theme: buildMimiVentTheme(),
+        home: DashboardPage(controller: controller, diagnostics: log)));
+    await tester.pump();
+    expect(find.text('00:42'), findsOneWidget);
+    for (final name in ['自动感应', '临时排风', '临时暂停', '强制排风', '持续关闭']) {
+      expect(find.text(name).hitTestable(), findsOneWidget, reason: name);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+    log.dispose();
+  });
 }
 
 Map<String, Object> _cachedPreferences() => {
@@ -556,6 +579,7 @@ class _OfflineBle extends MimiVentBleManager {
 class _Repository implements DeviceRepository {
   int calls = 0;
   String? datasetEpoch;
+  bool running = false;
   bool truncated = false;
 
   @override
@@ -596,16 +620,16 @@ class _Repository implements DeviceRepository {
   Future<DeviceStatus> getStatus(TimingProfile profile) async {
     calls++;
     return DeviceStatus(
-      fan: false,
+      fan: running,
       pir: false,
-      mode: 'auto',
-      phase: 'armed',
+      mode: running ? 'timed_on' : 'auto',
+      phase: running ? 'manual_exhaust' : 'armed',
       activeProfile: profile,
       viewProfile: profile,
-      fanRunMs: 0,
-      remainingMs: 0,
-      durationMs: 0,
-      phaseDurationMs: 0,
+      fanRunMs: running ? 18000 : 0,
+      remainingMs: running ? 42000 : 0,
+      durationMs: running ? 60000 : 0,
+      phaseDurationMs: running ? 60000 : 0,
       startupCooldownMs: 30000,
       leaveConfirmMs: 30000,
       autoExhaustMs: 120000,

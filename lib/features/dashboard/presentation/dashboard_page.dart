@@ -36,6 +36,7 @@ import '../../local_network/device_setup_page.dart';
 import '../../../shared/widgets/version_compatibility_notice.dart';
 
 part 'dashboard_connection.part.dart';
+part 'dashboard_controls.part.dart';
 part 'dashboard_actions.part.dart';
 part 'dashboard_sections.part.dart';
 part 'dashboard_status_cards.part.dart';
@@ -101,6 +102,7 @@ class _DashboardPageState extends State<DashboardPage> {
       c.status != null &&
       c.settings != null;
   int _selectedTab = 0;
+  void _showStatistics() => setState(() => _selectedTab = 2);
   int get _activeTab => _selectedTab < 3 ? _selectedTab : 0;
   double _headerCollapse = 0;
   bool _scanSheetOpen = false;
@@ -373,53 +375,12 @@ class _DashboardPageState extends State<DashboardPage> {
                           maxLines: 1, overflow: TextOverflow.ellipsis),
                     ),
                   ),
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 260),
-                    switchInCurve: Curves.easeOutCubic,
-                    switchOutCurve: Curves.easeInCubic,
-                    transitionBuilder: (child, animation) => FadeTransition(
-                      opacity: animation,
-                      child: SizeTransition(
-                        axis: Axis.horizontal,
-                        sizeFactor: animation,
-                        child: child,
-                      ),
-                    ),
-                    child: isRunning
-                        ? Padding(
-                            key: const ValueKey('running-badge'),
-                            padding: const EdgeInsets.only(left: 7),
-                            child: Container(
-                              padding: EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 3 - collapse,
-                              ),
-                              decoration: BoxDecoration(
-                                color: MimiVentColors.amber.withOpacity(.12),
-                                borderRadius: BorderRadius.circular(20),
-                                border: Border.all(
-                                    color:
-                                        MimiVentColors.amber.withOpacity(.3)),
-                              ),
-                              child: Text(
-                                '运行中',
-                                style: TextStyle(
-                                  color: MimiVentColors.amber,
-                                  fontSize: 10 - 1.5 * collapse,
-                                  fontWeight: FontWeight.w700,
-                                  height: 1,
-                                ),
-                              ),
-                            ),
-                          )
-                        : const SizedBox.shrink(
-                            key: ValueKey('idle-badge'),
-                          ),
-                  ),
                 ],
               ),
               Text(
-                AppIdentity.productSubtitle,
+                widget.connection == null && _deviceReady
+                    ? (c.nasMqttActive ? '网关控制' : '蓝牙控制')
+                    : AppIdentity.productSubtitle,
                 style: TextStyle(
                   color: MimiVentColors.muted,
                   fontSize: 12 - 2 * collapse,

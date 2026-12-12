@@ -213,10 +213,6 @@ extension _DashboardMainSections on _DashboardPageState {
                       style: const TextStyle(
                           fontSize: 27, fontWeight: FontWeight.w800)),
                   const SizedBox(height: 9),
-                  const Text('风机与感应实时状态未知',
-                      style:
-                          TextStyle(color: MimiVentColors.muted, fontSize: 12)),
-                  const SizedBox(height: 5),
                   Text(
                       c.deviceOtaBusy
                           ? 'OTA 正在执行，设备仍会独立运行；完成后重新连接即可核验'
@@ -233,73 +229,9 @@ extension _DashboardMainSections on _DashboardPageState {
           ]),
         ),
         const SizedBox(height: 12),
-        Row(children: [
-          Expanded(
-            child: _metricCard(
-              title: '空间感应',
-              value: '状态未知',
-              detail: '连接后同步 PIR',
-              icon: Icons.radar_rounded,
-              accent: MimiVentColors.muted,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: _metricCard(
-              title: '风机运行',
-              value: '--:--',
-              detail: '尚未获取实时数据',
-              icon: Icons.schedule_rounded,
-              accent: MimiVentColors.muted,
-            ),
-          ),
-        ]),
-        const SizedBox(height: 14),
-        _unavailableQuickActions(),
-        const SizedBox(height: 18),
-        Center(
-          child: Text('App v$_appVersion',
-              style:
-                  const TextStyle(color: MimiVentColors.muted, fontSize: 10)),
-        ),
+        const Text('状态未知', style: TextStyle(color: MimiVentColors.muted)),
+        _modeList(),
       ]);
-
-  Widget _unavailableQuickActions() {
-    const actions = <(ControlOperation, String, IconData)>[
-      (ControlOperation.automatic, '自动感应', Icons.sensors_rounded),
-      (ControlOperation.exhaust, '临时排风', Icons.air_rounded),
-      (ControlOperation.pause, '临时暂停', Icons.pause_circle_outline_rounded),
-      (ControlOperation.forceExhaust, '强制排风', Icons.science_outlined),
-      (
-        ControlOperation.persistentOff,
-        '持续关闭',
-        Icons.power_settings_new_rounded
-      ),
-    ];
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(children: [
-        for (var index = 0; index < actions.length; index++) ...[
-          if (index > 0) const SizedBox(width: 10),
-          SizedBox(
-            width: 154,
-            child: _actionCard(
-              icon: actions[index].$1 == ControlOperation.exhaust
-                  ? const FanRotorGlyph(color: MimiVentColors.muted, size: 11)
-                  : Icon(actions[index].$3,
-                      size: 16, color: MimiVentColors.muted),
-              title: actions[index].$2,
-              detail: '需要连接蓝牙',
-              selected: false,
-              accent: MimiVentColors.mint,
-              enabled: true,
-              onTap: () => _runAction(actions[index].$1),
-            ),
-          ),
-        ],
-      ]),
-    );
-  }
 
   Widget _unavailableSettingsPage() =>
       _scrollPage('unavailable-settings-page', [
@@ -386,138 +318,11 @@ extension _DashboardMainSections on _DashboardPageState {
           const SizedBox(height: 14),
         ],
         _statusHero(status),
-        const SizedBox(height: 12),
-        Row(children: [
-          Expanded(
-            child: _metricCard(
-              title: '空间感应',
-              value: status.pir ? '检测到活动' : '环境稳定',
-              detail: 'PIR · GPIO 4 · ${status.pir ? 'HIGH' : 'LOW'}',
-              icon: Icons.radar_rounded,
-              accent: status.pir ? MimiVentColors.amber : MimiVentColors.mint,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: _countdownBuilder(() => _metricCard(
-                  title: '风机运行',
-                  value: DurationFormatter.clock(c.displayFanRunMs),
-                  detail: '本次运行时长',
-                  icon: Icons.schedule_rounded,
-                  accent:
-                      status.fan ? MimiVentColors.amber : MimiVentColors.mint,
-                )),
-          ),
-        ]),
-        const SizedBox(height: 12),
-        _runtimeCard(status),
-        const SizedBox(height: 14),
-        _quickActionsRow(status, settings),
         const SizedBox(height: 8),
-        Center(child: _deviceMetaRow(status)),
+        _modeList(status, settings),
+        const Divider(height: 16, color: Colors.white12),
+        _todaySummary(),
       ]);
-
-  Widget _quickActionsRow(DeviceStatus status, TimingSettings settings) {
-    final mismatch = !c.profileMatches;
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      physics: const BouncingScrollPhysics(),
-      child: Row(children: [
-        SizedBox(
-          width: 154,
-          child: _actionCard(
-            icon: Icon(
-              Icons.sensors_rounded,
-              size: 16,
-              color: status.mode == 'auto'
-                  ? MimiVentColors.mint
-                  : MimiVentColors.muted,
-            ),
-            title: '自动感应',
-            detail: '活动停风 · 离开后排风',
-            selected: status.mode == 'auto',
-            accent: MimiVentColors.mint,
-            enabled: _canOperate(status, mismatch, allowCooldown: false),
-            onTap: () => _runAction(ControlOperation.automatic),
-          ),
-        ),
-        const SizedBox(width: 10),
-        SizedBox(
-            width: 154,
-            child: _actionCard(
-              icon: FanRotorGlyph(
-                color: status.mode == 'timed_on'
-                    ? MimiVentColors.mint
-                    : MimiVentColors.muted,
-                size: 11,
-              ),
-              title: '临时排风',
-              detail: DurationFormatter.label(settings.manualExhaustMs),
-              selected: status.mode == 'timed_on',
-              accent: MimiVentColors.mint,
-              enabled: _canOperate(status, mismatch, allowCooldown: false),
-              onTap: () => _runAction(ControlOperation.exhaust),
-            )),
-        const SizedBox(width: 10),
-        SizedBox(
-            width: 154,
-            child: _actionCard(
-              icon: Icon(
-                Icons.pause_circle_outline_rounded,
-                size: 16,
-                color: status.mode == 'timed_off'
-                    ? const Color(0xFF9AC8FF)
-                    : MimiVentColors.muted,
-              ),
-              title: '临时暂停',
-              detail: DurationFormatter.label(settings.pauseMs),
-              selected: status.mode == 'timed_off',
-              accent: const Color(0xFF9AC8FF),
-              enabled: _canOperate(status, mismatch, allowCooldown: false),
-              onTap: () => _runAction(ControlOperation.pause),
-            )),
-        const SizedBox(width: 10),
-        SizedBox(
-          width: 154,
-          child: _actionCard(
-            icon: Icon(
-              Icons.science_outlined,
-              size: 16,
-              color: status.mode == 'force_test'
-                  ? MimiVentColors.amber
-                  : MimiVentColors.muted,
-            ),
-            title: '强制排风',
-            detail:
-                '${DurationFormatter.label(settings.manualExhaustMs)} · 忽略PIR',
-            selected: status.mode == 'force_test',
-            accent: MimiVentColors.amber,
-            enabled: _canOperate(status, mismatch, allowCooldown: true),
-            onTap: () => _runAction(ControlOperation.forceExhaust),
-          ),
-        ),
-        const SizedBox(width: 10),
-        SizedBox(
-          width: 154,
-          child: _actionCard(
-            icon: Icon(
-              Icons.power_settings_new_rounded,
-              size: 16,
-              color: status.mode == 'lock_off'
-                  ? MimiVentColors.red
-                  : MimiVentColors.muted,
-            ),
-            title: '持续关闭',
-            detail: status.mode == 'lock_off' ? '待手动恢复' : '持续关闭不再运行风机',
-            selected: status.mode == 'lock_off',
-            accent: MimiVentColors.red,
-            enabled: _canOperate(status, mismatch, allowCooldown: true),
-            onTap: () => _runAction(ControlOperation.persistentOff),
-          ),
-        ),
-      ]),
-    );
-  }
 
   Widget _settingsPage(DeviceStatus status, TimingSettings settings) =>
       _scrollPage('settings-page', [
@@ -538,6 +343,8 @@ extension _DashboardMainSections on _DashboardPageState {
         _runtimeCard(status),
         const SizedBox(height: 14),
         _diagnosticsEntry(),
+        const SizedBox(height: 12),
+        Center(child: _deviceMetaRow(status)),
       ]);
 
   Widget _diagnosticsEntry() => Material(
@@ -579,21 +386,15 @@ extension _DashboardMainSections on _DashboardPageState {
         ),
       );
 
-  /// 版本号放在控制页末尾，方便排查固件与 App 是否匹配。
-  Widget _deviceMetaRow(DeviceStatus status) => Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            'App v$_appVersion${_appBuildNumber.isEmpty ? '' : ' ($_appBuildNumber)'}'
-            '  ·  固件版本 v${status.firmware}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Color(0xFF84958E),
-              fontSize: 10,
-              height: 1.2,
-            ),
-          ),
-        ],
+  /// 版本号放在设置页末尾，方便排查固件与 App 是否匹配。
+  Widget _deviceMetaRow(DeviceStatus status) => Text(
+        'App v$_appVersion${_appBuildNumber.isEmpty ? '' : ' ($_appBuildNumber)'}'
+        '  ·  固件版本 v${status.firmware}',
+        textAlign: TextAlign.center,
+        style: const TextStyle(
+          color: Color(0xFF84958E),
+          fontSize: 10,
+          height: 1.2,
+        ),
       );
 }
