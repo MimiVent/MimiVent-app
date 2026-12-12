@@ -1,8 +1,10 @@
 # MimiVent Android App
 
+> 2026-12-13 发布基线：BLE、NAS、Remote 固件 v0.7.2 均已由维护者确认验收并发布，配套 Android v0.7.2+13 和 Gateway v0.2.1。BLE 可独立使用，NAS 和 Remote 分别使用局域网和远程网关。历史 P3 记录保留当时的验证范围。后续回归需分别记录路由器恢复、Broker 重启和弱网重连耗时，升级仅限同类固件。
+
 > 当前 App 为 `v0.7.2+13`，配套固件 `v0.7.2` 和 NAS Gateway `v0.2.1`。最低支持固件为 `v0.7.1`。
 
-MimiVent Android 控制端，支持 BLE 控制、安全 BLE 配网，以及经家庭 NAS Gateway/MQTT 的局域网控制与统计查询；固件升级使用独立 BLE OTA 通道。Remote Gateway/TLS 已通过 ESP32-C3 的控制、统计、Broker 重启恢复与 BLE OTA 测试；WiFi/路由器断网恢复尚未验收，跨类型 OTA 暂不支持。
+MimiVent Android 控制端，支持 BLE 控制、安全 BLE 配网，以及经家庭 NAS Gateway/MQTT 的局域网控制与统计查询；固件升级使用独立 BLE OTA 通道。Remote Gateway/TLS 已通过 ESP32-C3 的控制、统计、Broker 重启恢复与 BLE OTA 测试；WiFi/路由器恢复耗时待补测，跨类型 OTA 暂不支持。
 
 变化见 [CHANGELOG.md](CHANGELOG.md)。App 到 NAS 使用固定证书指纹校验的 HTTPS，NAS 通过 MQTT 与设备通信；界面明确区分蓝牙控制和 NAS MQTT 控制。WiFi 用于设备配网和联网；NAS 不可达时使用蓝牙，不回退到设备 HTTPS。本版起设备采用单服务授权，NAS Gateway 管理各手机的独立访问凭据。
 

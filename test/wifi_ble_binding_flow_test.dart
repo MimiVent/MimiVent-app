@@ -101,6 +101,16 @@ class _Store extends WifiBindingStore {
 }
 
 class _Gateway extends NasGatewayTransport {
+  final probes = <int?>[];
+
+  @override
+  Future<NasGatewayHttpResult?> tryReadState(WifiBinding binding) async {
+    final code = probes.removeAt(0);
+    return code == null
+        ? null
+        : NasGatewayHttpResult(code, {'deviceId': binding.deviceId});
+  }
+
   bool denyAppList = false;
   bool failResetOnce = false;
   bool? receipt = false;
@@ -243,6 +253,107 @@ class _Controller extends WifiBindingController {
 
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('同一设备重连后旧操作不能继续下发配置', () async {
+    final ble = _Ble();
+    var session = 1;
+    final controller =
+        WifiBindingController(ble, sessionVersion: () => session);
+    addTearDown(controller.dispose);
+    await controller.run(() async {
+      await controller.request('wifi.status');
+      session++;
+      await controller.request('wifi.mqtt.configure');
+    });
+    expect(ble.requests.map((r) => r['op']), ['wifi.status']);
+    expect(controller.error, contains('蓝牙连接已变化'));
+    await controller.run(() async {
+      await controller.request('wifi.status');
+    });
+    expect(controller.error, isNull);
+    expect(ble.requests, hasLength(2));
+  });
+
+  test('蓝牙设备没有绑定时不选中其他设备的历史凭据', () async {
+    final store = _Store()
+      ..records = [
+        WifiBinding(
+            deviceId: _serviceId,
+            tokenId: _appInstanceId,
+            token: _appToken,
+            pin: '',
+            host: '',
+            clientId: 'gateway',
+            state: 'active'),
+      ];
+    final controller = _Controller(_Ble(), store, _Gateway());
+    addTearDown(controller.dispose);
+    await controller.load();
+    await controller.syncSelectedWithDevice();
+    expect(controller.selected, isNull);
+    expect(store.records, hasLength(1));
+  });
+
+  test('蓝牙重连后丢弃旧会话的授权结果', () async {
+    final store = _Store()
+      ..records = [
+        WifiBinding(
+            deviceId: _deviceId,
+            tokenId: _appInstanceId,
+            token: _appToken,
+            pin: '',
+            host: '',
+            clientId: 'gateway',
+            state: 'active'),
+      ];
+    final gateway = _Gateway()..probes.add(200);
+    final controller = _Controller(_Ble(), store, gateway);
+    addTearDown(controller.dispose);
+    await controller.load(selectFirst: false);
+    expect(controller.selected, isNull);
+    await controller.syncSelectedWithDevice(
+        sessionChanged: () => gateway.probes.isEmpty);
+    expect(gateway.probes, isEmpty);
+    expect(controller.selected, isNull);
+    expect(store.records, hasLength(1));
+  });
+
+  for (final codes in <List<int?>>[
+    [401, null],
+    [403, 401],
+    [401, 200],
+    [503, 403],
+  ]) {
+    test('首屏只读核对保留所有凭据 $codes', () async {
+      final store = _Store()
+        ..records = [
+          for (final id in [_appInstanceId, _oldCredentialId])
+            WifiBinding(
+                deviceId: _deviceId,
+                tokenId: id,
+                token: _appToken,
+                pin: '',
+                host: '',
+                clientId: 'gateway',
+                state: 'active'),
+        ];
+      final gateway = _Gateway()..probes.addAll(codes);
+      final controller = _Controller(_Ble(), store, gateway);
+      addTearDown(controller.dispose);
+      await controller.load();
+      await controller.syncSelectedWithDevice();
+      expect(store.records, hasLength(2));
+      expect(controller.records, hasLength(2));
+      expect(gateway.probes, isEmpty);
+      expect(
+          controller.selected?.tokenId,
+          codes.last == 401
+              ? null
+              : codes.first == 401
+                  ? _oldCredentialId
+                  : _appInstanceId);
+    });
+  }
 
   test('网关授权失效时重置不会清除设备授权', () async {
     final ble = _Ble();

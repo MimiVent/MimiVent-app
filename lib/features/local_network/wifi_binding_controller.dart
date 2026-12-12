@@ -14,7 +14,9 @@ import 'nas_pending_request_store.dart';
 
 class WifiBindingController extends ChangeNotifier {
   WifiBindingController(this.ble,
-      {WifiBindingStore? store, NasGatewayTransport? gatewayTransport})
+      {WifiBindingStore? store,
+      NasGatewayTransport? gatewayTransport,
+      this.sessionVersion})
       : store = store ?? WifiBindingStore(),
         gatewayTransport = gatewayTransport ?? NasGatewayTransport() {
     _pendingAgeTimer = Timer.periodic(const Duration(seconds: 1), (_) {
@@ -27,6 +29,18 @@ class WifiBindingController extends ChangeNotifier {
     });
   }
   final MimiVentBleManager ble;
+  final int Function()? sessionVersion;
+  int? _operationSession;
+
+  // 即使断线后重连同一设备，也不能把旧操作的后续写入带入新会话。
+  void _checkOperationSession() {
+    if (_disposed) throw StateError('页面已关闭，请稍后恢复绑定');
+    if (_operationSession != null &&
+        _operationSession != sessionVersion?.call()) {
+      throw StateError('蓝牙连接已变化，请核对设备状态后重试');
+    }
+  }
+
   final WifiBindingStore store;
   final NasGatewayTransport gatewayTransport;
   List<WifiBinding> records = [];
@@ -112,6 +126,7 @@ class WifiBindingController extends ChangeNotifier {
   Future<void> run(Future<void> Function() work,
       {bool clearData = true}) async {
     if (busy) return;
+    _operationSession = sessionVersion?.call();
     busy = true;
     error = null;
     controlNotice = null;
@@ -136,15 +151,16 @@ class WifiBindingController extends ChangeNotifier {
                       ? '绑定或状态数据无效，原凭据已保留'
                       : '操作未完成，请检查蓝牙及局域网连接后重试';
     } finally {
+      _operationSession = null;
       busy = false;
       changed();
     }
   }
 
-  Future<void> load() => run(() async {
+  Future<void> load({bool selectFirst = true}) => run(() async {
         records = _dedupe(await store.load());
         secureStoreReady = true;
-        selected = records.isEmpty ? null : records.first;
+        selected = selectFirst && records.isNotEmpty ? records.first : null;
         if (selected != null) await _refreshPendingInfo(selected!);
         if (store.dropped > 0) error = '已忽略 ${store.dropped} 条损坏记录，其他设备记录已保留';
       });
@@ -152,16 +168,30 @@ class WifiBindingController extends ChangeNotifier {
   /// 按当前蓝牙设备的 deviceId 选中正确的本机记录。
   /// load() 只按顺序取 records.first；存在多条历史记录时会选错，
   /// 导致后续读状态用错 appInstanceId 而被网关拒绝（AUTH_REQUIRED）。
-  Future<void> syncSelectedWithDevice() async {
+  Future<void> syncSelectedWithDevice({bool Function()? sessionChanged}) async {
     if (!secureStoreReady) {
       records = _dedupe(await store.load());
       secureStoreReady = true;
     }
+    // 进入页面时不能把历史列表第一项当作当前蓝牙设备。
+    selected = null;
+    status = null;
+    hasPendingControl = false;
+    pendingRequestAgeMs = null;
+    pendingRequestAgeEstimated = false;
+    _pendingRequestCreatedAtMs = null;
+    changed();
+    final source = ble.connectedDeviceId;
+    bool stale() =>
+        _disposed ||
+        sessionChanged?.call() == true ||
+        source != ble.connectedDeviceId ||
+        selected != null;
     final String device;
     try {
       final network = await request('wifi.status');
       final value = network['deviceId'];
-      if (value is! String || value.isEmpty) return;
+      if (stale() || value is! String || value.isEmpty) return;
       device = value;
     } catch (_) {
       return;
@@ -170,47 +200,31 @@ class WifiBindingController extends ChangeNotifier {
         .where((r) => r.deviceId == device && r.state == 'active')
         .toList(growable: false);
     if (candidates.isEmpty) return;
-    // 同行会有多条历史记录（旧的 appToken 已失效）。逐个试读状态，
-    // 选中真正有效的那条，避免后续生成邀请码/验证状态被网关拒绝。
-    WifiBinding chosen = candidates.first;
-    var anySucceeded = false;
-    var authRejected = false;
+
+    // 仅核对，不在打开页面时删凭据。离线和明确拒绝必须分开处理。
+    WifiBinding? fallback;
     for (final candidate in candidates) {
+      NasGatewayHttpResult? result;
       try {
-        final result = await gatewayTransport.tryReadState(candidate);
-        if (result == null) continue;
-        if (result.statusCode == 200) {
-          chosen = candidate;
-          anySucceeded = true;
-          break;
-        }
-        if (result.statusCode == 401 || result.statusCode == 403) {
-          authRejected = true;
-        }
+        result = await gatewayTransport.tryReadState(candidate);
       } catch (_) {
-        // 网关不可达时无法判定，交给后续操作报错。
+        // 网关暂时不可达，保留待核对记录。
+      }
+      if (stale()) return;
+      if (result?.statusCode == 200) {
+        select(candidate);
+        return;
+      }
+      if (result?.statusCode != 401 && result?.statusCode != 403) {
+        fallback ??= candidate;
       }
     }
-    if (!anySucceeded && authRejected) {
-      // 本机记录全部被网关拒绝：清掉，避免一直卡在 AUTH_REQUIRED。
-      records = records
-          .where((r) => r.deviceId != device || r.state != 'active')
-          .toList();
-      await persist(records);
-      selected = records.isEmpty ? null : records.first;
-      status = null;
-      error = '本机凭据已失效，请重新配置服务授权';
+    if (fallback != null) {
+      select(fallback);
+    } else {
+      error = '网关拒绝了此设备的本机凭据，请核对网关或恢复手机绑定';
       changed();
-      return;
     }
-    if (selected?.tokenId == chosen.tokenId &&
-        selected?.deviceId == chosen.deviceId) {
-      return;
-    }
-    selected = chosen;
-    status = null;
-    unawaited(_refreshPendingInfo(chosen));
-    changed();
   }
 
   void select(WifiBinding value) {
@@ -226,13 +240,14 @@ class WifiBindingController extends ChangeNotifier {
     selected = target;
     status = null;
     controlNotice = null;
-    unawaited(_refreshPendingInfo(value));
+    unawaited(_refreshPendingInfo(target));
     changed();
   }
 
   Future<void> _refreshPendingInfo(WifiBinding binding) async {
     final preferences = await SharedPreferences.getInstance();
     final requestId = await NasPendingRequestStore.read(preferences, binding);
+    if (_disposed || !identical(selected, binding)) return;
     hasPendingControl = requestId != null;
     pendingRequestAgeMs = requestId == null
         ? null
@@ -273,8 +288,9 @@ class WifiBindingController extends ChangeNotifier {
 
   Future<Map<String, dynamic>> request(String op,
       {Map<String, dynamic> extra = const {}}) async {
-    if (_disposed) throw StateError('页面已关闭，请稍后恢复绑定');
+    _checkOperationSession();
     final result = await ble.requestWifi({'op': op, ...extra});
+    _checkOperationSession();
     final body = jsonDecode(result.body);
     if (body is! Map<String, dynamic>) throw StateError('设备返回的绑定数据无效');
     if (result.statusCode != 200 || body['error'] != null) {
