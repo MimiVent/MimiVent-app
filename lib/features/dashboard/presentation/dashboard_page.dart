@@ -32,6 +32,7 @@ import '../../statistics/presentation/statistics_page.dart';
 import '../../firmware_update/firmware_update_page.dart';
 import '../../wifi_provisioning/wifi_provisioning_page.dart';
 import '../../local_network/wifi_binding_and_nas_page.dart';
+import '../../local_network/device_setup_page.dart';
 import '../../../shared/widgets/version_compatibility_notice.dart';
 
 part 'dashboard_connection.part.dart';
@@ -42,6 +43,7 @@ part 'dashboard_status_cards.part.dart';
 enum _TopBarMenuAction {
   diagnostics,
   localServices,
+  deviceSetup,
   wifiProvisioning,
   firmwareUpdate,
   connectDevice,
@@ -461,6 +463,8 @@ class _DashboardPageState extends State<DashboardPage> {
               case _TopBarMenuAction.localServices:
                 // 本地网络与服务授权：未连蓝牙也可进入（用于“用加入码加入”）。
                 _openNasControlRecovery();
+              case _TopBarMenuAction.deviceSetup:
+                _openDeviceSetup();
               case _TopBarMenuAction.wifiProvisioning:
                 _openWifiProvisioning();
               case _TopBarMenuAction.firmwareUpdate:
@@ -529,6 +533,16 @@ class _DashboardPageState extends State<DashboardPage> {
                 Text('设备诊断'),
               ]),
             ),
+            if (!c.nasMqttActive)
+              const PopupMenuItem(
+                value: _TopBarMenuAction.deviceSetup,
+                child: Row(children: [
+                  Icon(Icons.add_circle_outline,
+                      color: MimiVentColors.mint, size: 19),
+                  SizedBox(width: 11),
+                  Text('添加设备'),
+                ]),
+              ),
             const PopupMenuItem(
               value: _TopBarMenuAction.localServices,
               child: Row(children: [

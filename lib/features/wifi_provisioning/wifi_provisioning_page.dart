@@ -19,7 +19,9 @@ import 'wifi_credentials.dart';
 import 'wifi_network_picker.dart';
 
 class WifiProvisioningPage extends StatefulWidget {
-  const WifiProvisioningPage({required this.ble, super.key});
+  const WifiProvisioningPage(
+      {required this.ble, this.networkOnly = false, super.key});
+  final bool networkOnly;
   final MimiVentBleManager ble;
 
   @override
@@ -36,11 +38,25 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
   Future<WifiScanSnapshot>? _scanFuture;
   String _state = 'loading';
   DateTime? _lastScanAt;
+  String? _initialDevice;
+  bool _linkChanged = false;
+  void _checkLink() {
+    if (!widget.ble.isConnected ||
+        widget.ble.connectedDeviceId != _initialDevice) {
+      _linkChanged = true;
+    }
+  }
+
   static const _wifiScan = MethodChannel('mimivent/wifi_scan');
 
   @override
   void initState() {
     super.initState();
+    if (widget.networkOnly) {
+      _initialDevice = widget.ble.connectedDeviceId;
+      widget.ble.addListener(_checkLink);
+      _checkLink();
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_refresh());
     });
@@ -88,13 +104,18 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
       {Map<String, dynamic> payload = const {},
       String? requestId,
       Map<String, dynamic> extra = const {}}) async {
+    final clientId = await _clientId();
+    if (widget.networkOnly && (!mounted || _linkChanged)) {
+      throw StateError('蓝牙连接已变化，请返回首页重新添加设备');
+    }
     final response = await widget.ble.requestWifi({
-      'clientId': await _clientId(),
+      'clientId': clientId,
       'op': op,
       ...extra,
       if (requestId != null) 'requestId': requestId,
       if (payload.isNotEmpty) 'payload': payload,
     });
+    if (widget.networkOnly && _linkChanged) throw StateError('蓝牙连接已变化，请重新检查网络');
     final value = jsonDecode(response.body);
     if (value is! Map<String, dynamic>) {
       throw const FormatException('设备返回的 WiFi 响应无效');
@@ -221,6 +242,10 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
               _connectedSsid = status['ssid']?.toString();
               _password.clear();
             });
+            if (widget.networkOnly) {
+              Navigator.pop(context, false);
+              return;
+            }
             await _bindAfterProvisioning(status);
             return;
           }
@@ -377,6 +402,7 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
 
   @override
   void dispose() {
+    if (widget.networkOnly) widget.ble.removeListener(_checkLink);
     _ssid.dispose();
     _password.dispose();
     _passwordFocus.dispose();
@@ -452,60 +478,66 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
                 : _configure,
             child: Text(_busy ? '正在处理…' : '连接此网络'),
           ),
-          if (_state == 'connected' && !_bindingActive) ...[
-            const SizedBox(height: 12),
-            FilledButton.tonal(
-              onPressed: _busy
-                  ? null
-                  : () => _run(() async {
-                        final status = await _request('wifi.status');
-                        await _bindAfterProvisioning(status);
-                      }),
-              child: const Text('绑定此手机以启用 NAS MQTT 控制'),
-            ),
-          ],
-          if (_state == 'connected' && _bindingActive && !_nasMqttReady)
-            TextButton.icon(
-              onPressed: _busy
-                  ? null
-                  : () => _run(() async {
-                        final binding =
-                            await _activeBinding(widget.ble.connectedDeviceId);
-                        if (binding == null) {
-                          throw StateError('未找到本机有效绑定，请重新绑定此手机');
-                        }
-                        setState(() => _bindingNotice = '正在检查 NAS MQTT 状态…');
-                        await _checkNasMqttState(binding);
-                      }),
-              icon: const Icon(Icons.sync),
-              label: const Text('检查 NAS MQTT 状态'),
-            ),
-          if (_bindingNotice != null) ...[
-            const SizedBox(height: 12),
-            Text(
-              _bindingNotice!,
-              style: TextStyle(
-                color: _bindingFailed
-                    ? Theme.of(context).colorScheme.error
-                    : Theme.of(context).colorScheme.primary,
+          if (widget.networkOnly && connected)
+            TextButton(
+                onPressed: _busy ? null : () => Navigator.pop(context, false),
+                child: const Text('使用当前网络')),
+          if (!widget.networkOnly) ...[
+            if (_state == 'connected' && !_bindingActive) ...[
+              const SizedBox(height: 12),
+              FilledButton.tonal(
+                onPressed: _busy
+                    ? null
+                    : () => _run(() async {
+                          final status = await _request('wifi.status');
+                          await _bindAfterProvisioning(status);
+                        }),
+                child: const Text('绑定此手机以启用 NAS MQTT 控制'),
               ),
-            ),
+            ],
+            if (_state == 'connected' && _bindingActive && !_nasMqttReady)
+              TextButton.icon(
+                onPressed: _busy
+                    ? null
+                    : () => _run(() async {
+                          final binding = await _activeBinding(
+                              widget.ble.connectedDeviceId);
+                          if (binding == null) {
+                            throw StateError('未找到本机有效绑定，请重新绑定此手机');
+                          }
+                          setState(() => _bindingNotice = '正在检查 NAS MQTT 状态…');
+                          await _checkNasMqttState(binding);
+                        }),
+                icon: const Icon(Icons.sync),
+                label: const Text('检查 NAS MQTT 状态'),
+              ),
+            if (_bindingNotice != null) ...[
+              const SizedBox(height: 12),
+              Text(
+                _bindingNotice!,
+                style: TextStyle(
+                  color: _bindingFailed
+                      ? Theme.of(context).colorScheme.error
+                      : Theme.of(context).colorScheme.primary,
+                ),
+              ),
+            ],
+            if (_state == 'connected' && _bindingFailed)
+              TextButton(
+                onPressed: _busy
+                    ? null
+                    : () => _run(() async {
+                          final status = await _request('wifi.status');
+                          await _bindAfterProvisioning(status);
+                        }),
+                child: const Text('重试本机绑定'),
+              ),
+            if (_state == 'connected')
+              TextButton(
+                onPressed: _busy ? null : _openBindingManager,
+                child: const Text('WiFi 配网与 NAS MQTT 设置'),
+              ),
           ],
-          if (_state == 'connected' && _bindingFailed)
-            TextButton(
-              onPressed: _busy
-                  ? null
-                  : () => _run(() async {
-                        final status = await _request('wifi.status');
-                        await _bindAfterProvisioning(status);
-                      }),
-              child: const Text('重试本机绑定'),
-            ),
-          if (_state == 'connected')
-            TextButton(
-              onPressed: _busy ? null : _openBindingManager,
-              child: const Text('WiFi 配网与 NAS MQTT 设置'),
-            ),
           if (_error != null) ...[
             const SizedBox(height: 12),
             Text(_error!,

@@ -67,6 +67,35 @@ extension _DashboardConnectionSection on _DashboardPageState {
     }
   }
 
+  Future<void> _openDeviceSetup() async {
+    if (!mounted || c.nasMqttActive || _scanSheetOpen) return;
+    if (!c.bluetoothControlReady) {
+      // 由添加设备入口启动扫描时，避免首连提示与向导同时出现。
+      _wifiPromptShowing = true;
+      try {
+        await _leaveOfflineAndConnect();
+      } finally {
+        _wifiPromptShowing = false;
+      }
+      if (!mounted || !c.bluetoothControlReady || c.nasMqttActive) return;
+    }
+    if (!c.ble.isConnected) return;
+    _wifiPromptHandled = true;
+    if (c.ble.isOtaExclusive) {
+      _toast('固件升级中，请稍后再设置设备');
+      return;
+    }
+    final switchChannel = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+          builder: (_) => DeviceSetupPage(
+              ble: c.ble,
+              capabilities: c.status?.capabilities ?? const <String>{})),
+    );
+    if (mounted && switchChannel == true) {
+      await widget.onSwitchToNasMqtt?.call();
+    }
+  }
+
   Future<void> _openWifiProvisioning() async {
     final switchToMqtt = await Navigator.of(context).push<bool>(
       MaterialPageRoute(
@@ -214,7 +243,8 @@ extension _DashboardConnectionSection on _DashboardPageState {
         context: context,
         builder: (dialogContext) => AlertDialog(
           title: const Text('配置 WiFi？'),
-          content: const Text('配置并绑定后可通过局域网读取状态，控制和升级仍使用蓝牙。首次配网会弹出系统蓝牙配对确认。'),
+          content:
+              const Text('联网后可通过网关控制设备和查看统计。首次配网需要确认蓝牙配对，也可以稍后在更多操作中选择“添加设备”。'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, false),
@@ -229,7 +259,9 @@ extension _DashboardConnectionSection on _DashboardPageState {
       );
       if (!mounted || configure == null) return;
       await preferences.setBool(key, true);
-      if (configure) await _openWifiProvisioning();
+      if (configure && c.ble.connectedDeviceId == deviceId) {
+        await _openDeviceSetup();
+      }
     } catch (error) {
       if (mounted) _toast('无法打开 WiFi 配网：' + error.toString());
     } finally {

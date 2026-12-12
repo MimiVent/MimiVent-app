@@ -21,6 +21,7 @@ class WifiBindingAndNasPage extends StatefulWidget {
       {required this.ble,
       this.onOpenWifiProvisioning,
       this.initialBinding,
+      this.scanOnOpen = false,
       this.onSwitchToNasMqtt,
       super.key});
   final MimiVentBleManager ble;
@@ -28,6 +29,7 @@ class WifiBindingAndNasPage extends StatefulWidget {
 
   /// 从 MQTT 通道进入时已知的有效绑定；蓝牙未连接也能选中正确记录。
   final WifiBinding? initialBinding;
+  final bool scanOnOpen;
 
   /// 加入已有服务成功后，直接请求首页完成 MQTT 通道切换。
   /// 未提供时继续通过路由结果向上回传，兼容嵌套设置入口。
@@ -109,7 +111,16 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
     controller.load(selectFirst: !widget.ble.isConnected).then((_) async {
       if (!mounted) return;
       _initialized = true;
+      final session = _bleSession;
       await _refreshConnection(initial: true);
+      if (mounted &&
+          widget.scanOnOpen &&
+          session == _bleSession &&
+          widget.ble.isConnected &&
+          !widget.ble.isOtaExclusive &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        await importNasSetupQr();
+      }
     });
     controller.gatewayTransport.loadConfig().then((value) {
       if (!mounted) return;
@@ -888,10 +899,15 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
   }
 
   Future<void> importNasSetupQr() async {
+    final scanSession = _bleSession;
     final config = await Navigator.of(context).push<NasSetupConfig>(
       MaterialPageRoute(builder: (_) => const NasSetupQrScannerPage()),
     );
     if (!mounted || config == null) return;
+    if (scanSession != _bleSession) {
+      TopToast.show(context, '扫码期间蓝牙连接已变化，请核对设备后重新扫码');
+      return;
+    }
     final session = _bleSession;
     final canConfigureDevice = widget.ble.isConnected;
     final accepted = await confirm(
