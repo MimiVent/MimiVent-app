@@ -13,6 +13,7 @@ import '../core/diagnostics/app_diagnostics_log.dart';
 import 'ble_disconnect_gate.dart';
 import 'ble_gatt_scheduler.dart';
 import 'ble_request_queue.dart';
+import 'ble_wifi_session.dart';
 import 'ble_protocol.dart';
 import '../transport/device_transport.dart';
 import '../transport/ota_capabilities.dart';
@@ -43,8 +44,7 @@ class MimiVentBleManager extends ChangeNotifier
   BluetoothCharacteristic? _wifiResponse;
   StreamSubscription<List<int>>? _otaSubscription;
   StreamSubscription<List<int>>? _wifiNotificationSubscription;
-  bool _wifiNotificationsEnabled = false;
-  bool _wifiBondedForSession = false;
+  BleWifiSession _wifiSession = BleWifiSession();
   final StreamController<String> _otaEvents = StreamController.broadcast();
   Completer<DeviceResponse>? _pendingResponse;
   final List<List<int>> _responseChunks = [];
@@ -498,8 +498,9 @@ class MimiVentBleManager extends ChangeNotifier
       if (wifiService != null) {
         for (final characteristic in wifiService.characteristics) {
           final uuid = characteristic.uuid.str.toLowerCase();
-          if (uuid == BleProtocol.wifiCommandUuid)
+          if (uuid == BleProtocol.wifiCommandUuid) {
             _wifiCommand = characteristic;
+          }
           if (uuid == BleProtocol.wifiResponseUuid) {
             _wifiResponse = characteristic;
           }
@@ -659,8 +660,7 @@ class MimiVentBleManager extends ChangeNotifier
     _otaStatus = null;
     _wifiCommand = null;
     _wifiResponse = null;
-    _wifiNotificationsEnabled = false;
-    _wifiBondedForSession = false;
+    _wifiSession = BleWifiSession();
     _legacyControlProtocol = false;
     _protocolProbePending = false;
     _legacyDecoder.reset();
@@ -1282,23 +1282,48 @@ class MimiVentBleManager extends ChangeNotifier
     final operation = envelope['op']?.toString() ?? 'unknown';
     if (operation != 'wifi.status' &&
         (operation != 'wifi.scan' || envelope['start'] == true)) {
-      diagnostics?.info('WiFi 配网', '开始操作 ' + operation);
+      diagnostics?.info('WiFi 配网', '开始操作 $operation');
     }
+    final session = _wifiSession;
+    bool current() =>
+        !_disposed &&
+        isConnected &&
+        attempt == _connectionAttempt &&
+        identical(device, _device) &&
+        identical(session, _wifiSession) &&
+        identical(response, _wifiResponse);
+    void checkCurrent() {
+      if (!current()) throw StateError('蓝牙连接已变化，请重新连接设备');
+      if (isOtaExclusive) throw const DeviceBusyException('设备正在升级，请稍后再设置网络');
+      if (!appVersionCompatible) throw const DeviceBusyException('请先更新 App');
+    }
+
     try {
-      if (!_wifiBondedForSession) {
-        await device.createBond(timeout: 120);
-        _wifiBondedForSession = true;
-      }
-      if (!_wifiNotificationsEnabled) {
-        await _gattScheduler.run(() => response.setNotifyValue(true));
-        _wifiNotificationSubscription =
-            response.onValueReceived.listen(_handleResponseNotification);
-        _wifiNotificationsEnabled = true;
-      }
+      await session.prepare(
+        checkCurrent: checkCurrent,
+        bond: () async {
+          await device.createBond(timeout: 120);
+        },
+        enableNotifications: () => _gattScheduler.run<void>(() async {
+          // 等待其他 GATT 操作时也可能发生断线或开始升级。
+          checkCurrent();
+          await response.setNotifyValue(true);
+        }),
+        subscribe: () {
+          _wifiNotificationSubscription =
+              response.onValueReceived.listen((bytes) {
+            if (current()) _handleResponseNotification(bytes);
+          });
+        },
+      );
+    } on DeviceBusyException {
+      rethrow;
     } catch (error) {
-      diagnostics?.warning('WiFi 配网', '系统蓝牙配对未完成：$error');
-      throw StateError('系统蓝牙配对未完成，请完成系统配对弹窗后重试');
+      checkCurrent();
+      diagnostics?.warning('WiFi 配网', '蓝牙配对或通知订阅未完成：$error');
+      throw StateError('配网连接未就绪，请确认手机已配对后重试');
     }
+    checkCurrent();
     final result = await _runQueuedRequest(
       attempt: attempt,
       device: device,
@@ -1463,7 +1488,7 @@ class MimiVentBleManager extends ChangeNotifier
       return response;
     } on TimeoutException {
       stopwatch.stop();
-      if (rawPacket == null)
+      if (rawPacket == null) {
         diagnostics?.error(
           'BLE 超时',
           '耗时=${stopwatch.elapsedMilliseconds}ms\n'
@@ -1471,6 +1496,7 @@ class MimiVentBleManager extends ChangeNotifier
               'RX ${_responseChunks.fold<int>(0, (sum, chunk) => sum + chunk.length)}B '
               'chunks=${_responseChunks.length} mtu=$negotiatedMtu hex=${_formatChunks(_responseChunks)}',
         );
+      }
       _consecutiveRequestTimeouts++;
       if (_consecutiveRequestTimeouts >= 3 &&
           !isOtaExclusive &&
@@ -1484,7 +1510,7 @@ class MimiVentBleManager extends ChangeNotifier
           : '蓝牙请求超时，请稍后重试');
     } catch (error, stackTrace) {
       stopwatch.stop();
-      if (rawPacket == null)
+      if (rawPacket == null) {
         diagnostics?.error(
           'BLE 请求异常',
           '耗时=${stopwatch.elapsedMilliseconds}ms\n'
@@ -1494,6 +1520,7 @@ class MimiVentBleManager extends ChangeNotifier
               'error=$error',
           stackTrace: stackTrace,
         );
+      }
       if (_isLinkLossError(error)) {
         // 有些 Android GATT 写入会直接报“设备未连接”，却不发断开状态事件。
         // 主动清理会话，让控制页、导航和顶部连接指示同步进入离线状态。
