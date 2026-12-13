@@ -41,9 +41,11 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
   String? _initialDevice;
   bool _linkChanged = false;
   void _checkLink() {
+    if (_linkChanged || !mounted) return;
     if (!widget.ble.isConnected ||
         widget.ble.connectedDeviceId != _initialDevice) {
-      _linkChanged = true;
+      setState(() => _linkChanged = true);
+      _password.clear();
     }
   }
 
@@ -52,11 +54,9 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
   @override
   void initState() {
     super.initState();
-    if (widget.networkOnly) {
-      _initialDevice = widget.ble.connectedDeviceId;
-      widget.ble.addListener(_checkLink);
-      _checkLink();
-    }
+    _initialDevice = widget.ble.connectedDeviceId;
+    widget.ble.addListener(_checkLink);
+    _checkLink();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_refresh());
     });
@@ -78,8 +78,8 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
     final old = prefs.getString(key);
     if (old != null && old.isNotEmpty) return old;
     final bytes = List<int>.generate(16, (_) => _random.nextInt(256));
-    final value =
-        'c-' + bytes.map((v) => v.toRadixString(16).padLeft(2, '0')).join();
+    final hex = bytes.map((v) => v.toRadixString(16).padLeft(2, '0')).join();
+    final value = 'c-$hex';
     await prefs.setString(key, value);
     return value;
   }
@@ -89,15 +89,8 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
     bytes[6] = (bytes[6] & 0x0F) | 0x40;
     bytes[8] = (bytes[8] & 0x3F) | 0x80;
     final hex = bytes.map((v) => v.toRadixString(16).padLeft(2, '0')).join();
-    return hex.substring(0, 8) +
-        '-' +
-        hex.substring(8, 12) +
-        '-' +
-        hex.substring(12, 16) +
-        '-' +
-        hex.substring(16, 20) +
-        '-' +
-        hex.substring(20);
+    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-'
+        '${hex.substring(16, 20)}-${hex.substring(20)}';
   }
 
   Future<Map<String, dynamic>> _request(String op,
@@ -105,7 +98,7 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
       String? requestId,
       Map<String, dynamic> extra = const {}}) async {
     final clientId = await _clientId();
-    if (widget.networkOnly && (!mounted || _linkChanged)) {
+    if (!mounted || _linkChanged) {
       throw StateError('蓝牙连接已变化，请返回首页重新添加设备');
     }
     final response = await widget.ble.requestWifi({
@@ -115,7 +108,7 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
       if (requestId != null) 'requestId': requestId,
       if (payload.isNotEmpty) 'payload': payload,
     });
-    if (widget.networkOnly && _linkChanged) throw StateError('蓝牙连接已变化，请重新检查网络');
+    if (!mounted || _linkChanged) throw StateError('蓝牙连接已变化，请重新检查网络');
     final value = jsonDecode(response.body);
     if (value is! Map<String, dynamic>) {
       throw const FormatException('设备返回的 WiFi 响应无效');
@@ -130,7 +123,7 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
   }
 
   Future<void> _run(Future<void> Function() action) async {
-    if (!mounted || _busy) return;
+    if (!mounted || _busy || _linkChanged) return;
     setState(() {
       _busy = true;
       _error = null;
@@ -138,11 +131,12 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
     try {
       await action();
     } catch (error) {
-      if (_state == 'loading') _state = 'unknown';
-      if (mounted)
+      if (_state == 'loading' || _state == 'connecting') _state = 'unknown';
+      if (mounted) {
         setState(() => _error = error is PlatformException
             ? error.message ?? '操作未完成'
             : error.toString().replaceFirst('Bad state: ', ''));
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -153,17 +147,17 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
 
   Future<WifiScanSnapshot> _scanPhone() async {
     if (!Platform.isAndroid) {
-      throw StateError('当前平台请手动输入 SSID');
+      throw StateError('请手动输入 WiFi 名称');
     }
     final previous = _lastScanAt;
     if (previous != null &&
         DateTime.now().difference(previous).inSeconds < 30) {
-      throw StateError('请稍后再搜索，避免系统限制扫描频率；也可以手动输入 SSID');
+      throw StateError('请稍后再搜索，或手动输入 WiFi 名称');
     }
     final permission = await Permission.locationWhenInUse.request();
     if (!mounted) throw StateError('配网页面已关闭');
     if (!permission.isGranted) {
-      throw StateError('搜索 WiFi 需要精确位置权限，请在系统设置授权；也可以手动输入 SSID');
+      throw StateError('搜索 WiFi 需要精确位置权限。也可以手动输入网络名称。');
     }
     _lastScanAt = DateTime.now();
     widget.ble.diagnostics?.info('手机 WiFi 扫描', '开始搜索手机附近的 2.4 GHz 网络');
@@ -197,14 +191,14 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
           initialSnapshot: _lastSnapshot,
         ),
       );
-      if (!mounted || ssid == null) return;
+      if (!mounted || _linkChanged || ssid == null) return;
       setState(() {
         if (_ssid.text != ssid) _password.clear();
         _ssid.text = ssid;
         _error = null;
       });
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _passwordFocus.requestFocus();
+        if (mounted && !_linkChanged) _passwordFocus.requestFocus();
       });
     } finally {
       _pickerOpen = false;
@@ -224,11 +218,15 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
           throw StateError(
               'SSID 需为 1–32 个 UTF-8 字节；密码需为 8–63 位 ASCII 或 64 位十六进制');
         }
+        FocusScope.of(context).unfocus();
+        setState(() {
+          _state = 'connecting';
+          _hidePassword = true;
+        });
         final start = await _request('wifi.configure',
             requestId: _requestId(),
             payload: {'ssid': ssid, 'password': password});
-        if (!mounted) return;
-        setState(() => _state = start['state']?.toString() ?? 'connecting');
+        _checkFailure(start);
         for (var i = 0; i < 90; i++) {
           await Future<void>.delayed(const Duration(milliseconds: 500));
           if (!mounted) return;
@@ -241,6 +239,7 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
               _ip = status['ip']?.toString();
               _connectedSsid = status['ssid']?.toString();
               _password.clear();
+              _ssid.clear();
             });
             if (widget.networkOnly) {
               Navigator.pop(context, false);
@@ -249,12 +248,17 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
             await _bindAfterProvisioning(status);
             return;
           }
-          if (current == 'failed' || current == 'interrupted') {
-            throw StateError(status['error']?.toString() ?? '连接失败');
-          }
+          _checkFailure(status);
         }
         throw StateError('连接结果待确认，请刷新设备状态');
       });
+
+  void _checkFailure(Map<String, dynamic> status) {
+    final state = status['state'];
+    if (state != 'failed' && state != 'interrupted') return;
+    setState(() => _state = state as String);
+    throw StateError(status['error']?.toString() ?? '请检查网络后重试');
+  }
 
   Future<WifiBinding?> _activeBinding(String? deviceId) async {
     if (deviceId == null || deviceId.isEmpty) return null;
@@ -275,9 +279,10 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
     final gateway = NasGatewayTransport();
     final deadline = DateTime.now().add(const Duration(seconds: 15));
     try {
-      while (mounted && DateTime.now().isBefore(deadline)) {
+      while (mounted && !_linkChanged && DateTime.now().isBefore(deadline)) {
         if (!mounted) return false;
         final result = await gateway.tryReadState(binding);
+        if (!mounted || _linkChanged) return false;
         final body = result?.body;
         if (result?.statusCode == 200 &&
             body?['deviceId'] == binding.deviceId &&
@@ -290,10 +295,9 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
           if (mounted) {
             setState(() {
               _nasMqttReady = true;
-              _bindingNotice =
-                  '配网成功，MQTT 网关已连接；已自动读取设备状态：风机${fanRunning ? '运行中' : '已停止'}。';
+              _bindingNotice = '已连接网关，风机${fanRunning ? '运行中' : '已停止'}。';
             });
-            TopToast.show(context, 'MQTT 网关配网成功，设备状态已自动更新');
+            TopToast.show(context, '已同步设备状态');
           }
           return true;
         }
@@ -304,8 +308,7 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
       if (mounted) {
         setState(() {
           _nasMqttReady = false;
-          _bindingNotice =
-              'WiFi 配网和手机绑定已成功，但 NAS 尚未收到设备实时 MQTT 状态。请确认设备已连接 Broker，再点“检查 NAS MQTT 状态”。';
+          _bindingNotice = '手机已绑定，网关还没收到设备状态。请检查网关设置后重试。';
         });
       }
       return false;
@@ -318,11 +321,16 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
   /// 配网成功后自动完成一次绑定，避免出现“WiFi 已连接但 App 没有绑定”。
   Future<bool> _bindAfterProvisioning(Map<String, dynamic> status) async {
     final deviceId = status['deviceId']?.toString();
+    if (status['state'] != 'connected') {
+      setState(() => _state = status['state']?.toString() ?? 'unknown');
+      throw StateError('请先连接 WiFi');
+    }
     final existingBinding = await _activeBinding(deviceId);
+    if (!mounted || _linkChanged) return false;
     if (existingBinding != null) {
       if (mounted) {
         setState(() {
-          _bindingNotice = 'WiFi 已连接，本机绑定有效，正在检查 NAS MQTT 状态…';
+          _bindingNotice = '手机已绑定，正在检查网关…';
           _bindingFailed = false;
           _bindingActive = true;
           _nasMqttReady = false;
@@ -333,6 +341,7 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
     }
     String? lastError;
     for (var attempt = 0; attempt < 2; attempt++) {
+      if (!mounted || _linkChanged) return false;
       final controller = WifiBindingController(widget.ble);
       try {
         await controller.bind();
@@ -341,7 +350,7 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
           final binding = controller.selected!;
           if (mounted) {
             setState(() {
-              _bindingNotice = 'WiFi 配网和本机绑定成功，正在检查 NAS MQTT 状态…';
+              _bindingNotice = '手机已绑定，正在检查网关…';
               _bindingFailed = false;
               _bindingActive = true;
               _nasMqttReady = false;
@@ -362,7 +371,7 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
     }
     if (mounted) {
       setState(() {
-        _bindingNotice = 'WiFi 已连接，但本机绑定失败：${lastError ?? '未知错误'}';
+        _bindingNotice = '手机绑定失败，${lastError ?? '未知错误'}';
         _bindingFailed = true;
         _bindingActive = false;
         _nasMqttReady = false;
@@ -390,161 +399,197 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
   }
 
   Future<void> _refresh() => _run(() async {
+        setState(() => _state = 'loading');
         final result = await _request('wifi.status');
-        if (!mounted) return;
+        if (!mounted || _linkChanged) return;
+        final state = result['state']?.toString() ?? 'unknown';
+        // 仅联网入口不读取手机授权，已有的本机记录也不代表网关在线。
+        final binding = !widget.networkOnly && state == 'connected'
+            ? await _activeBinding(result['deviceId']?.toString())
+            : null;
+        if (!mounted || _linkChanged) return;
         setState(() {
-          _state = result['state']?.toString() ?? 'unknown';
+          _state = state;
           _ip = result['ip']?.toString();
           _connectedSsid = result['ssid']?.toString();
           _error = result['error']?.toString();
+          _bindingNotice = binding == null ? null : '这部手机已有绑定记录。';
+          _bindingActive = binding != null;
+          _bindingFailed = _nasMqttReady = false;
         });
       });
 
   @override
   void dispose() {
-    if (widget.networkOnly) widget.ble.removeListener(_checkLink);
+    widget.ble.removeListener(_checkLink);
     _ssid.dispose();
     _password.dispose();
     _passwordFocus.dispose();
     super.dispose();
   }
 
+  Future<void> _continueBinding() => _run(() async {
+        final status = await _request('wifi.status');
+        if (!mounted || _linkChanged) return;
+        if (_bindingActive && status['state'] == 'connected') {
+          // 检查网关只读，授权已丢失时由用户决定是否重新绑定。
+          final binding = await _activeBinding(status['deviceId']?.toString());
+          if (!mounted || _linkChanged) return;
+          if (binding == null) {
+            setState(() {
+              _bindingActive = false;
+              _bindingNotice = '未找到有效授权，请重新绑定。';
+            });
+            return;
+          }
+          setState(() => _bindingNotice = '正在检查网关…');
+          await _checkNasMqttState(binding);
+          return;
+        }
+        await _bindAfterProvisioning(status);
+      });
+
+  String _errorMessage(String error) => switch (error.toUpperCase()) {
+        'AUTH_FAILED' || 'WRONG_PASSWORD' => '请核对 WiFi 密码后重试。',
+        'NO_AP_FOUND' => '找不到这个网络，请确认路由器已开启 2.4 GHz WiFi。',
+        _ => error,
+      };
+
   @override
   Widget build(BuildContext context) {
     final connected = _state == 'connected';
+    final selected = _ssid.text.isNotEmpty;
+    final invalid =
+        _password.text.isNotEmpty && !isValidWifiPassword(_password.text);
+    final title = switch (_state) {
+      'loading' => '正在读取网络状态…',
+      'unconfigured' => '设备还没有连接 WiFi',
+      'connected' =>
+        _connectedSsid?.isNotEmpty == true ? _connectedSsid! : 'WiFi 已连接',
+      'connecting' => '正在连接 WiFi…',
+      'failed' => 'WiFi 连接失败',
+      'interrupted' => '连接已中断',
+      'disconnected' => 'WiFi 已断开',
+      _ => '暂时无法确认网络状态',
+    };
     return Scaffold(
-      appBar: AppBar(title: const Text('WiFi 配网')),
-      body: ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          Card(
-            child: ListTile(
-              leading: Icon(connected ? Icons.wifi : Icons.wifi_off),
-              title: Text(const {
-                    'loading': '正在读取设备状态…',
-                    'unknown': '设备状态未知，请刷新重试',
-                    'unconfigured': '尚未配置 WiFi',
-                    'connected': '设备当前网络 · 已连接',
-                    'connecting': '正在连接 WiFi',
-                    'failed': 'WiFi 连接失败',
-                    'interrupted': '配网已中断',
-                    'disconnected': 'WiFi 已断开',
-                  }[_state] ??
-                  '设备状态：$_state'),
-              subtitle: Text(connected
-                  ? '${_connectedSsid ?? ''}\nIP：${_ip ?? '—'}'
-                  : '配网时请确认系统蓝牙配对弹窗。'),
-              trailing: IconButton(
+        appBar: AppBar(title: Text(connected ? '设备网络' : '连接 WiFi'), actions: [
+          if (!_linkChanged)
+            IconButton(
+                tooltip: '刷新网络状态',
                 onPressed: _busy ? null : _refresh,
-                icon: const Icon(Icons.refresh),
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text('配置网络', style: Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height: 8),
-          Card(
-            child: ListTile(
-              enabled: !_busy,
-              leading: Icon(_ssid.text.isEmpty ? Icons.wifi_find : Icons.wifi),
-              title: Text(_ssid.text.isEmpty ? '选择 WiFi 网络' : _ssid.text),
-              subtitle: Text(
-                  _ssid.text.isEmpty ? '搜索 2.4 GHz 网络，或手动输入' : '已选择 · 点击更换网络'),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: _busy ? null : _selectNetwork,
-            ),
-          ),
-          const SizedBox(height: 14),
-          TextField(
-            controller: _password,
-            focusNode: _passwordFocus,
-            enabled: !_busy && _ssid.text.isNotEmpty,
-            onChanged: (_) => setState(() {}),
-            obscureText: _hidePassword,
-            decoration: InputDecoration(
-              labelText: 'WiFi 密码',
-              helperText: '选择网络后，输入密码并点击下方按钮连接设备。',
-              suffixIcon: IconButton(
-                onPressed: () => setState(() => _hidePassword = !_hidePassword),
-                icon: Icon(
-                    _hidePassword ? Icons.visibility : Icons.visibility_off),
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          FilledButton(
-            onPressed: _busy || _ssid.text.isEmpty || _password.text.isEmpty
-                ? null
-                : _configure,
-            child: Text(_busy ? '正在处理…' : '连接此网络'),
-          ),
-          if (widget.networkOnly && connected)
-            TextButton(
-                onPressed: _busy ? null : () => Navigator.pop(context, false),
-                child: const Text('使用当前网络')),
-          if (!widget.networkOnly) ...[
-            if (_state == 'connected' && !_bindingActive) ...[
-              const SizedBox(height: 12),
-              FilledButton.tonal(
-                onPressed: _busy
-                    ? null
-                    : () => _run(() async {
-                          final status = await _request('wifi.status');
-                          await _bindAfterProvisioning(status);
-                        }),
-                child: const Text('绑定此手机以启用 NAS MQTT 控制'),
-              ),
-            ],
-            if (_state == 'connected' && _bindingActive && !_nasMqttReady)
-              TextButton.icon(
-                onPressed: _busy
-                    ? null
-                    : () => _run(() async {
-                          final binding = await _activeBinding(
-                              widget.ble.connectedDeviceId);
-                          if (binding == null) {
-                            throw StateError('未找到本机有效绑定，请重新绑定此手机');
+                icon: const Icon(Icons.refresh_rounded)),
+        ]),
+        body: SafeArea(
+            child: ListView(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
+                children: [
+              if (_linkChanged) ...[
+                const Text('蓝牙连接已变化，请返回后重新连接设备。'),
+                const SizedBox(height: 20),
+                FilledButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('返回')),
+              ] else ...[
+                Text(title, style: Theme.of(context).textTheme.titleLarge),
+                if (connected) ...[
+                  const SizedBox(height: 6),
+                  Text(_ip?.isNotEmpty == true ? '已连接 · $_ip' : '设备已联网'),
+                ],
+                if (_busy)
+                  const Padding(
+                      padding: EdgeInsets.only(top: 16),
+                      child: LinearProgressIndicator()),
+                if (_error?.isNotEmpty == true)
+                  Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: Text(_errorMessage(_error!),
+                          style: TextStyle(
+                              color: Theme.of(context).colorScheme.error))),
+                if (connected) ...[
+                  const SizedBox(height: 16),
+                  if (widget.networkOnly)
+                    FilledButton(
+                        onPressed:
+                            _busy ? null : () => Navigator.pop(context, false),
+                        child: const Text('使用当前网络'))
+                  else ...[
+                    if (_bindingNotice != null)
+                      Padding(
+                          padding: const EdgeInsets.only(bottom: 12),
+                          child: Text(_bindingNotice!,
+                              style: TextStyle(
+                                  color: _bindingFailed
+                                      ? Theme.of(context).colorScheme.error
+                                      : null))),
+                    if (!_nasMqttReady)
+                      FilledButton(
+                          onPressed: _busy ? null : _continueBinding,
+                          child: Text(_bindingActive
+                              ? '检查网关连接'
+                              : _bindingFailed
+                                  ? '重试绑定'
+                                  : '绑定这部手机')),
+                    TextButton(
+                        onPressed: _busy ? null : _openBindingManager,
+                        child: const Text('管理绑定与网关')),
+                  ],
+                ],
+                if (_state != 'loading' &&
+                    !(_busy && _state == 'connecting')) ...[
+                  const Divider(height: 40),
+                  ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      enabled: !_busy,
+                      leading: const Icon(Icons.wifi_rounded),
+                      title: Text(selected
+                          ? _ssid.text
+                          : connected
+                              ? '更换 WiFi'
+                              : '选择 WiFi 网络'),
+                      subtitle:
+                          Text(selected ? '点按更换网络' : '搜索 2.4 GHz 网络或手动输入'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: _busy ? null : _selectNetwork),
+                  if (selected) ...[
+                    const SizedBox(height: 14),
+                    TextField(
+                        controller: _password,
+                        focusNode: _passwordFocus,
+                        enabled: !_busy,
+                        onChanged: (_) => setState(() {}),
+                        obscureText: _hidePassword,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        onSubmitted: (_) {
+                          if (!invalid && _password.text.isNotEmpty) {
+                            unawaited(_configure());
                           }
-                          setState(() => _bindingNotice = '正在检查 NAS MQTT 状态…');
-                          await _checkNasMqttState(binding);
-                        }),
-                icon: const Icon(Icons.sync),
-                label: const Text('检查 NAS MQTT 状态'),
-              ),
-            if (_bindingNotice != null) ...[
-              const SizedBox(height: 12),
-              Text(
-                _bindingNotice!,
-                style: TextStyle(
-                  color: _bindingFailed
-                      ? Theme.of(context).colorScheme.error
-                      : Theme.of(context).colorScheme.primary,
-                ),
-              ),
-            ],
-            if (_state == 'connected' && _bindingFailed)
-              TextButton(
-                onPressed: _busy
-                    ? null
-                    : () => _run(() async {
-                          final status = await _request('wifi.status');
-                          await _bindAfterProvisioning(status);
-                        }),
-                child: const Text('重试本机绑定'),
-              ),
-            if (_state == 'connected')
-              TextButton(
-                onPressed: _busy ? null : _openBindingManager,
-                child: const Text('WiFi 配网与 NAS MQTT 设置'),
-              ),
-          ],
-          if (_error != null) ...[
-            const SizedBox(height: 12),
-            Text(_error!,
-                style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          ],
-        ],
-      ),
-    );
+                        },
+                        decoration: InputDecoration(
+                            labelText: 'WiFi 密码',
+                            helperMaxLines: 3,
+                            helperText: invalid
+                                ? '请输入 8–63 位英文、数字或符号，或 64 位十六进制密钥。'
+                                : null,
+                            suffixIcon: IconButton(
+                                tooltip: _hidePassword ? '显示密码' : '隐藏密码',
+                                onPressed: () => setState(
+                                    () => _hidePassword = !_hidePassword),
+                                icon: Icon(_hidePassword
+                                    ? Icons.visibility
+                                    : Icons.visibility_off)))),
+                    const SizedBox(height: 18),
+                    FilledButton(
+                        onPressed: _busy || invalid || _password.text.isEmpty
+                            ? null
+                            : _configure,
+                        child: const Text('连接此网络')),
+                    const SizedBox(height: 12),
+                    const Text('如果手机弹出蓝牙配对请求，请确认配对。'),
+                  ],
+                ],
+              ],
+            ])));
   }
 }

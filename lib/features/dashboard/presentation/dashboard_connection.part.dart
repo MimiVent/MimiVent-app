@@ -237,22 +237,21 @@ extension _DashboardConnectionSection on _DashboardPageState {
     _wifiPromptShowing = true;
     try {
       final preferences = await SharedPreferences.getInstance();
-      final key = 'mimivent.wifi.provision_prompt_dismissed.' + deviceId;
+      final key = 'mimivent.wifi.provision_prompt_dismissed.$deviceId';
       if (preferences.getBool(key) == true || !mounted) return;
       final configure = await showDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
-          title: const Text('配置 WiFi？'),
-          content:
-              const Text('联网后可通过网关控制设备和查看统计。首次配网需要确认蓝牙配对，也可以稍后在更多操作中选择“添加设备”。'),
+          title: const Text('现在连接 WiFi 吗？'),
+          content: const Text('蓝牙已经可以控制设备。需要通过网关控制时，也可以从「更多操作」里选择「添加设备」。'),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('稍后'),
+              child: const Text('先用蓝牙'),
             ),
             FilledButton(
               onPressed: () => Navigator.pop(dialogContext, true),
-              child: const Text('立即配置'),
+              child: const Text('设置网络'),
             ),
           ],
         ),
@@ -263,7 +262,7 @@ extension _DashboardConnectionSection on _DashboardPageState {
         await _openDeviceSetup();
       }
     } catch (error) {
-      if (mounted) _toast('无法打开 WiFi 配网：' + error.toString());
+      if (mounted) _toast('无法打开 WiFi 设置：$error');
     } finally {
       _wifiPromptShowing = false;
     }
@@ -375,22 +374,18 @@ extension _DashboardConnectionSection on _DashboardPageState {
                                         ? '正在连接设备'
                                         : isConnected
                                             ? '${AppIdentity.productName} 已连接'
-                                            : '搜索附近的 ${AppIdentity.productName}';
+                                            : '连接 ${AppIdentity.productName}';
                                 final subtitle = connectionFailed
-                                    ? (c.ble.isConnected
-                                        ? '${_connectionActionError!}。可以点击设备重试连接。'
-                                        : '${_connectionActionError!}。请重新点击设备连接。')
+                                    ? '$_connectionActionError，请重新连接。'
                                     : isConnecting
-                                        ? '正在连接 ${c.ble.connectedName}，请稍候…'
+                                        ? '正在连接 ${c.ble.connectedName}…'
                                         : isConnected
-                                            ? '连接成功，正在打开控制面板。'
-                                            : foundCount == 1
-                                                ? '已发现 1 台 ${AppIdentity.productName}，点击下方按钮开始连接。'
-                                                : foundCount > 0
-                                                    ? '扫描到 $foundCount 台设备，请选择您的设备。'
-                                                    : c.ble.isScanning
-                                                        ? '正在搜索附近设备…'
-                                                        : '没有扫描到设备。请检查设备通电，或点击重新扫描。';
+                                            ? '正在打开控制页…'
+                                            : foundCount > 0
+                                                ? '找到 $foundCount 台设备'
+                                                : c.ble.isScanning
+                                                    ? '正在搜索附近设备…'
+                                                    : '未找到设备';
                                 return Column(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
@@ -451,14 +446,6 @@ extension _DashboardConnectionSection on _DashboardPageState {
                                             context),
                                       ),
                                     ),
-                                    if (isConnecting) ...[
-                                      const SizedBox(height: 2),
-                                      const LinearProgressIndicator(
-                                        minHeight: 2,
-                                        color: MimiVentColors.mint,
-                                        backgroundColor: Color(0xFF29443B),
-                                      ),
-                                    ],
                                   ],
                                 );
                               }),
@@ -480,8 +467,8 @@ extension _DashboardConnectionSection on _DashboardPageState {
                                           child: Text(
                                             c.ble.lastError ??
                                                 (c.ble.isScanning
-                                                    ? '请保持 App 在前台，并让手机靠近 ${AppIdentity.productName}。'
-                                                    : '请确认 ${AppIdentity.productName} 已通电、蓝牙未被其他手机占用，并靠近设备后重新扫描。'),
+                                                    ? '请把手机靠近设备。'
+                                                    : '确认设备已通电，且没有连接其他手机，再重新扫描。'),
                                             style: TextStyle(
                                               color: c.ble.lastError == null
                                                   ? MimiVentColors.muted

@@ -56,7 +56,7 @@ class _WifiNetworkPickerState extends State<WifiNetworkPicker> {
       final result = await widget.scan();
       if (mounted) setState(() => _snapshot = result);
     } catch (error) {
-      if (mounted) {
+      if (mounted && !_manual) {
         setState(() => _error = error is PlatformException
             ? error.message ?? '搜索未完成，请重试或手动输入网络'
             : error.toString().replaceFirst('Bad state: ', ''));
@@ -95,119 +95,124 @@ class _WifiNetworkPickerState extends State<WifiNetworkPicker> {
             EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
         child: SizedBox(
           height: MediaQuery.sizeOf(context).height * 0.75,
-          child: Column(children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 8, 0),
-              child: Row(children: [
-                Expanded(
-                    child: Text(_manual ? '手动输入网络' : '选择 2.4 GHz WiFi',
-                        style: Theme.of(context).textTheme.titleLarge)),
-                if (!_manual)
-                  IconButton(
-                      onPressed: _scanning ? null : _scan,
-                      tooltip: '重新搜索',
-                      icon: const Icon(Icons.refresh)),
-                IconButton(
-                    onPressed: () => Navigator.pop(context),
-                    tooltip: '关闭',
-                    icon: const Icon(Icons.close)),
+          child: ListView(
+              padding: EdgeInsets.zero,
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 8, 0),
+                  child: Row(children: [
+                    Expanded(
+                        child: Text(_manual ? '手动输入网络' : '选择 2.4 GHz WiFi',
+                            style: Theme.of(context).textTheme.titleLarge)),
+                    if (!_manual)
+                      IconButton(
+                          onPressed: _scanning ? null : _scan,
+                          tooltip: '重新搜索',
+                          icon: const Icon(Icons.refresh)),
+                    IconButton(
+                        onPressed: () => Navigator.pop(context),
+                        tooltip: '关闭',
+                        icon: const Icon(Icons.close)),
+                  ]),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                  child: TextButton.icon(
+                    onPressed: () => setState(() {
+                      _manual = !_manual;
+                      _error = null;
+                    }),
+                    icon: Icon(_manual ? Icons.wifi_find : Icons.edit_outlined),
+                    label: Text(_manual ? '返回网络列表' : '找不到网络？手动输入'),
+                  ),
+                ),
+                if (_manual) ...[
+                  Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: TextField(
+                        controller: _manualSsid,
+                        autofocus: true,
+                        enabled: true,
+                        decoration: const InputDecoration(
+                            labelText: 'WiFi 名称（SSID）',
+                            helperMaxLines: 2,
+                            helperText: '请注意大小写和空格'),
+                        onSubmitted: (_) => _submitManual()),
+                  ),
+                  Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
+                      child: FilledButton(
+                          onPressed: _submitManual,
+                          child: const Text('使用此网络'))),
+                ] else ...[
+                  Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                    child: TextField(
+                        controller: _query,
+                        onChanged: (_) => setState(() {}),
+                        decoration: const InputDecoration(
+                            hintText: '搜索网络名称',
+                            prefixIcon: Icon(Icons.search))),
+                  ),
+                  if (_scanning) const LinearProgressIndicator(),
+                  Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                    child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(_scanning
+                            ? '正在搜索…'
+                            : _snapshot?.cached == true
+                                ? '系统缓存结果，可刷新或手动输入网络。'
+                                : '请选择设备附近的网络')),
+                  ),
+                  if (_error == null || networks.isNotEmpty)
+                    networks.isEmpty
+                        ? Center(
+                            child: Text(_scanning
+                                ? '请稍候…'
+                                : query.isNotEmpty
+                                    ? '没有匹配的网络'
+                                    : '没有找到附近的网络'))
+                        : ListView.builder(
+                            shrinkWrap: true,
+                            physics: const NeverScrollableScrollPhysics(),
+                            itemCount: networks.length,
+                            itemBuilder: (context, index) {
+                              final network = networks[index];
+                              final ssid = network['ssid']?.toString() ?? '';
+                              final supported = network['supported'] != false;
+                              final selected = ssid == widget.selectedSsid;
+                              return ListTile(
+                                selected: selected,
+                                leading: Icon(
+                                    (network['rssi'] as num? ?? -100) >= -65
+                                        ? Icons.wifi
+                                        : Icons.wifi_1_bar),
+                                title: Text(ssid),
+                                subtitle: Text(supported
+                                    ? '需要密码 · ${network['rssi']} dBm · ${((network['ageSeconds'] as num?)?.toInt() ?? 0) + DateTime.now().difference(_snapshot!.capturedAt).inSeconds} 秒前'
+                                    : '暂不支持此认证方式'),
+                                trailing: selected
+                                    ? const Icon(Icons.check_circle)
+                                    : const Icon(Icons.lock_outline, size: 18),
+                                enabled: supported,
+                                onTap: supported
+                                    ? () => Navigator.pop(context, ssid)
+                                    : null,
+                              );
+                            }),
+                ],
+                if (_error != null)
+                  Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 20, vertical: 8),
+                      child: Text(_error!,
+                          style: TextStyle(
+                              color: Theme.of(context).colorScheme.error))),
               ]),
-            ),
-            if (_manual) ...[
-              Padding(
-                padding: const EdgeInsets.all(20),
-                child: TextField(
-                    controller: _manualSsid,
-                    autofocus: true,
-                    enabled: true,
-                    decoration: const InputDecoration(
-                        labelText: 'WiFi 名称（SSID）',
-                        helperText: '名称区分大小写，适用于隐藏网络'),
-                    onSubmitted: (_) => _submitManual()),
-              ),
-              Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: FilledButton(
-                      onPressed: _submitManual, child: const Text('使用此网络'))),
-              const Spacer(),
-            ] else ...[
-              Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                child: TextField(
-                    controller: _query,
-                    onChanged: (_) => setState(() {}),
-                    decoration: const InputDecoration(
-                        hintText: '搜索网络名称', prefixIcon: Icon(Icons.search))),
-              ),
-              if (_scanning) const LinearProgressIndicator(),
-              Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: Text(_scanning
-                        ? '正在用手机搜索附近网络…'
-                        : _snapshot?.cached == true
-                            ? '系统缓存结果，可刷新或手动输入网络。'
-                            : '手机与设备所在位置的信号可能不同。')),
-              ),
-              Expanded(
-                  child: networks.isEmpty
-                      ? Center(
-                          child: Text(_scanning
-                              ? '请稍候…'
-                              : query.isNotEmpty
-                                  ? '没有匹配的网络'
-                                  : '未发现网络，请重试或手动输入'))
-                      : ListView.builder(
-                          keyboardDismissBehavior:
-                              ScrollViewKeyboardDismissBehavior.onDrag,
-                          itemCount: networks.length,
-                          itemBuilder: (context, index) {
-                            final network = networks[index];
-                            final ssid = network['ssid']?.toString() ?? '';
-                            final supported = network['supported'] != false;
-                            final selected = ssid == widget.selectedSsid;
-                            return ListTile(
-                              selected: selected,
-                              leading: Icon(
-                                  (network['rssi'] as num? ?? -100) >= -65
-                                      ? Icons.wifi
-                                      : Icons.wifi_1_bar),
-                              title: Text(ssid),
-                              subtitle: Text(supported
-                                  ? '需要密码 · ${network['rssi']} dBm · ${((network['ageSeconds'] as num?)?.toInt() ?? 0) + DateTime.now().difference(_snapshot!.capturedAt).inSeconds} 秒前'
-                                  : '暂不支持此认证方式'),
-                              trailing: selected
-                                  ? const Icon(Icons.check_circle)
-                                  : const Icon(Icons.lock_outline, size: 18),
-                              enabled: supported,
-                              onTap: supported
-                                  ? () => Navigator.pop(context, ssid)
-                                  : null,
-                            );
-                          })),
-            ],
-            if (_error != null)
-              Padding(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                  child: Text(_error!,
-                      style: TextStyle(
-                          color: Theme.of(context).colorScheme.error))),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-              child: TextButton.icon(
-                onPressed: () => setState(() {
-                  _manual = !_manual;
-                  _error = null;
-                }),
-                icon: Icon(_manual ? Icons.wifi_find : Icons.edit_outlined),
-                label: Text(_manual ? '返回网络列表' : '找不到网络？手动输入'),
-              ),
-            ),
-          ]),
         ),
       ),
     );
