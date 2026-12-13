@@ -1,3 +1,6 @@
+/// 手机授权与设备在线状态分开判断，网络异常不能视作撤销授权。
+enum GatewayAccess { verified, rejected, unavailable }
+
 class NasGatewayException implements Exception {
   const NasGatewayException(this.code, this.message);
 

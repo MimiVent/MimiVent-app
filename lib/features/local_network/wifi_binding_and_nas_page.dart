@@ -49,6 +49,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
 
   bool _initialized = false;
   bool _refreshPending = false;
+  int? _refreshSession;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -59,7 +60,9 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
   }
 
   void _scheduleRefresh() {
-    if (!_initialized || _refreshPending) return;
+    if (!_initialized || _refreshPending || _refreshSession == _bleSession) {
+      return;
+    }
     _refreshPending = true;
     scheduleMicrotask(_flushRefresh);
   }
@@ -67,6 +70,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
   void _flushRefresh() {
     if (!mounted ||
         !_refreshPending ||
+        _refreshSession == _bleSession ||
         controller.busy ||
         widget.ble.isOtaExclusive) return;
     _refreshPending = false;
@@ -81,6 +85,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
       _bleSession++;
       _invalidateGatewayAccess();
       _nasMqttStateReady = false;
+      _refreshPending = false;
       if (id != null) _scheduleRefresh();
       mqttStatus = null;
     }
@@ -133,31 +138,40 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
       _refreshPending = true;
       return;
     }
-    final known = initial ? widget.initialBinding : null;
-    if (known != null && known.state == 'active') {
-      // MQTT 通道进入：dashboard 已知当前生效绑定，直接选中它。
-      controller.select(known);
-    } else if (widget.ble.isConnected) {
-      // 蓝牙进入：按当前设备选中并在多条记录中挑出 token 有效的那条。
-      final session = _bleSession;
-      await controller.run(() async {
-        // 先读取设备侧状态，避免网关离线时把待重新配对误报为首次配置。
-        if (!widget.ble.isOtaExclusive) {
-          try {
-            final current = await controller.request('wifi.mqtt.status');
-            if (!mounted || session != _bleSession) return;
-            setState(() => mqttStatus = current);
-          } catch (_) {
-            // 旧固件或暂时不可用时仍可核对本机绑定。
-          }
-        }
-        if (!mounted || session != _bleSession) return;
-        await controller.syncSelectedWithDevice(
-            sessionChanged: () => session != _bleSession);
-      }, clearData: false);
-      if (!mounted || session != _bleSession) return;
+    final session = _bleSession;
+    if (_refreshSession == session) return;
+    _refreshSession = session;
+    bool interrupted() {
+      if (!mounted || session != _bleSession) return true;
+      if (!widget.ble.isOtaExclusive) return false;
+      _refreshPending = true;
+      return true;
     }
-    await _refreshGatewayAccess();
+
+    try {
+      final known = initial ? widget.initialBinding : null;
+      if (known != null && known.state == 'active') {
+        controller.select(known);
+      } else if (widget.ble.isConnected) {
+        await controller.run(() async {
+          Map<String, dynamic>? current;
+          try {
+            current = await controller.request('wifi.mqtt.status');
+          } catch (_) {
+            // 读取失败时清除上次的在线标记，仍可核对本机授权。
+          }
+          if (interrupted()) return;
+          setState(() => mqttStatus = current);
+          await controller.syncSelectedWithDevice(sessionChanged: interrupted);
+        }, clearData: false);
+        if (interrupted()) return;
+      }
+      await _refreshGatewayAccess();
+    } finally {
+      // 旧会话晚到的回包不能清除新一轮刷新标记。
+      if (_refreshSession == session) _refreshSession = null;
+      if (mounted && _refreshPending) scheduleMicrotask(_flushRefresh);
+    }
   }
 
   void changed() {
@@ -202,7 +216,6 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
 
   Future<void> _refreshGatewayAccess({
     WifiBinding? binding,
-    bool showFeedback = false,
   }) async {
     final target = binding ?? controller.selected;
     final generation = ++_gatewayAccessGeneration;
@@ -228,38 +241,12 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
         _gatewayAccessMessage = null;
       });
     }
-    Map<String, dynamic>? apps;
-    NasGatewayHttpResult? stateResult;
-    Object? failure;
-    try {
-      // 用手机管理 API 核验 App 授权；它不依赖设备是否刚好有新状态快照。
-      apps = await controller.gatewayTransport.listApps(target);
-    } catch (error) {
-      failure = error;
-      // 网关旧版可能没有手机管理响应字段；用已验证的状态接口兜底，
-      // 避免用户必须手动点“验证网关”才能解锁分享入口。
-      try {
-        stateResult = await controller.gatewayTransport.tryReadState(target);
-      } catch (_) {
-        // 下方保留原管理 API 错误，以区分授权拒绝和网关不可达。
-      }
-    }
-    if (!mounted || generation != _gatewayAccessGeneration) return;
-    final validFromApps = apps?['deviceId'] == target.deviceId &&
-        apps?['currentAppInstanceId'] == target.tokenId;
-    final validFromState = stateResult?.statusCode == 200 &&
-        stateResult?.body['deviceId'] == target.deviceId &&
-        stateResult?.body['appInstanceId'] == target.tokenId &&
-        stateResult?.body['bindingState'] == 'active';
-    final valid = validFromApps || validFromState;
-    final code = failure is NasGatewayException ? failure.code : '';
-    final rejected = const {
-          'AUTH_REQUIRED',
-          'INVALID_BEARER',
-          'PERMISSION_DENIED',
-        }.contains(code) ||
-        stateResult?.statusCode == 401 ||
-        stateResult?.statusCode == 403;
+    bool current() => mounted && generation == _gatewayAccessGeneration;
+    final access = await controller.gatewayTransport
+        .checkAccess(target, isCurrent: current);
+    if (!current()) return;
+    final valid = access == GatewayAccess.verified;
+    final rejected = access == GatewayAccess.rejected;
     setState(() {
       _gatewayAccessChecking = false;
       _gatewayAccessValid = valid;
@@ -270,28 +257,23 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
               ? '此手机的网关授权已清除或失效，请先重新加入/绑定'
               : '暂时无法验证网关授权，可检查网关后重试';
     });
-    if (showFeedback) {
-      TopToast.show(
-        context,
-        valid
-            ? '网关授权有效'
-            : rejected
-                ? '网关拒绝此手机：授权无效'
-                : '网关暂不可达，请检查网络后重试',
-      );
-    }
   }
 
   Future<void> _verifyNasState(WifiBinding binding) async {
     final generation = ++_gatewayAccessGeneration;
     setState(() => _gatewayAccessChecking = true);
-    final result = await controller.gatewayTransport.tryReadState(binding);
+    NasGatewayHttpResult? result;
+    try {
+      result = await controller.gatewayTransport.tryReadState(binding);
+    } catch (_) {
+      // 地址损坏等初始化异常也走未取得状态分支，让用户可以重试。
+    }
     if (!mounted || generation != _gatewayAccessGeneration) return;
     final valid = freshGatewayState(result?.statusCode, result?.body,
         deviceId: binding.deviceId, tokenId: binding.tokenId);
     final rejected = result?.statusCode == 401 || result?.statusCode == 403;
     Map<String, dynamic>? refreshedMqttStatus;
-    if (valid && widget.ble.isConnected) {
+    if (valid && widget.ble.isConnected && !widget.ble.isOtaExclusive) {
       try {
         refreshedMqttStatus = await controller.request('wifi.mqtt.status');
       } catch (_) {

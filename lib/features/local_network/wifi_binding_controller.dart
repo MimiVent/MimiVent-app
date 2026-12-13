@@ -169,8 +169,16 @@ class WifiBindingController extends ChangeNotifier {
   /// load() 只按顺序取 records.first；存在多条历史记录时会选错，
   /// 导致后续读状态用错 appInstanceId 而被网关拒绝（AUTH_REQUIRED）。
   Future<void> syncSelectedWithDevice({bool Function()? sessionChanged}) async {
+    final source = ble.connectedDeviceId;
+    bool disconnected() =>
+        _disposed ||
+        sessionChanged?.call() == true ||
+        source != ble.connectedDeviceId;
+    if (disconnected()) return;
     if (!secureStoreReady) {
-      records = _dedupe(await store.load());
+      final loaded = await store.load();
+      if (disconnected()) return;
+      records = _dedupe(loaded);
       secureStoreReady = true;
     }
     // 进入页面时不能把历史列表第一项当作当前蓝牙设备。
@@ -181,12 +189,7 @@ class WifiBindingController extends ChangeNotifier {
     pendingRequestAgeEstimated = false;
     _pendingRequestCreatedAtMs = null;
     changed();
-    final source = ble.connectedDeviceId;
-    bool stale() =>
-        _disposed ||
-        sessionChanged?.call() == true ||
-        source != ble.connectedDeviceId ||
-        selected != null;
+    bool stale() => disconnected() || selected != null;
     final String device;
     try {
       final network = await request('wifi.status');

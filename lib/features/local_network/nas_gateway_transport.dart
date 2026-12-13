@@ -341,6 +341,51 @@ class NasGatewayTransport {
     }
   }
 
+  Future<GatewayAccess> checkAccess(WifiBinding binding,
+      {required bool Function() isCurrent}) async {
+    final generation = _captureConfigurationGeneration();
+    if (generation == null || !isCurrent()) return GatewayAccess.unavailable;
+    bool current() => _isCurrentConfiguration(generation) && isCurrent();
+    try {
+      final apps = await listApps(binding);
+      return current() &&
+              apps['deviceId'] == binding.deviceId &&
+              apps['currentAppInstanceId'] == binding.tokenId
+          ? GatewayAccess.verified
+          : GatewayAccess.unavailable;
+    } on NasGatewayException catch (error) {
+      if (!current()) return GatewayAccess.unavailable;
+      switch (error.code) {
+        case 'AUTH_REQUIRED':
+        case 'INVALID_BEARER':
+        case 'PERMISSION_DENIED':
+          return GatewayAccess.rejected;
+        case 'GATEWAY_CONFIG_CHANGED':
+        case 'GATEWAY_NOT_CONFIGURED':
+          return GatewayAccess.unavailable;
+      }
+    } catch (_) {
+      return GatewayAccess.unavailable;
+    }
+    // 旧网关可能没有手机列表接口。只核对当前授权，不把历史快照视为在线。
+    if (!current()) return GatewayAccess.unavailable;
+    try {
+      final state = await tryReadState(binding);
+      if (!current() || state == null) return GatewayAccess.unavailable;
+      if (state.statusCode == 401 || state.statusCode == 403) {
+        return GatewayAccess.rejected;
+      }
+      return state.statusCode == 200 &&
+              state.body['deviceId'] == binding.deviceId &&
+              state.body['appInstanceId'] == binding.tokenId &&
+              state.body['bindingState'] == 'active'
+          ? GatewayAccess.verified
+          : GatewayAccess.unavailable;
+    } catch (_) {
+      return GatewayAccess.unavailable;
+    }
+  }
+
   /// 从 Gateway 查询所有手机凭据。手机管理不依赖 BLE，也不读取设备端旧槽位。
   Future<Map<String, dynamic>> listApps(WifiBinding binding) async {
     final generation = _captureConfigurationGeneration();
@@ -367,6 +412,10 @@ class NasGatewayTransport {
         return all..addAll(part);
       }).timeout(_timeout);
       if (!_isCurrentConfiguration(generation)) throw _configurationChanged();
+      if (response.statusCode == HttpStatus.unauthorized ||
+          response.statusCode == HttpStatus.forbidden) {
+        throw const NasGatewayException('AUTH_REQUIRED', '网关拒绝了这部手机的授权，请重新加入。');
+      }
       final decoded = jsonDecode(utf8.decode(bytes));
       if (decoded is! Map<String, dynamic>) {
         throw const NasGatewayException('INVALID_RESPONSE', '手机列表响应格式无效');

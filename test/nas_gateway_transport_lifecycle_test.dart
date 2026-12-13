@@ -11,6 +11,50 @@ import 'package:mimivent_app/features/local_network/wifi_binding.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  for (final code in [
+    'AUTH_REQUIRED',
+    'INVALID_BEARER',
+    'PERMISSION_DENIED',
+    'GATEWAY_CONFIG_CHANGED',
+    'GATEWAY_NOT_CONFIGURED'
+  ]) {
+    test('手机授权检查：$code 不再请求设备状态', () async {
+      final gateway = _AccessGateway(code);
+      addTearDown(gateway.dispose);
+      final access =
+          await gateway.checkAccess(_binding(), isCurrent: () => true);
+      expect(
+          access,
+          code.startsWith('GATEWAY_')
+              ? GatewayAccess.unavailable
+              : GatewayAccess.rejected);
+      expect(gateway.reads, 0);
+    });
+  }
+
+  test('切换设备后不为旧设备补发状态请求', () async {
+    var current = true;
+    final gateway = _AccessGateway('INVALID_RESPONSE')
+      ..onList = () {
+        current = false;
+      };
+    addTearDown(gateway.dispose);
+    expect(await gateway.checkAccess(_binding(), isCurrent: () => current),
+        GatewayAccess.unavailable);
+    expect(gateway.reads, 0);
+  });
+
+  test('旧版网关仅用同设备、同手机且有效的授权回包兜底', () async {
+    final gateway = _AccessGateway('APP_LIST_UNAVAILABLE');
+    addTearDown(gateway.dispose);
+    for (final field in ['deviceId', 'appInstanceId', 'bindingState', 'none']) {
+      gateway.invalidField = field;
+      expect(await gateway.checkAccess(_binding(), isCurrent: () => true),
+          field == 'none' ? GatewayAccess.verified : GatewayAccess.unavailable);
+    }
+    expect(gateway.reads, 4);
+  });
+
   for (final scenario in [
     'expired',
     'device',
@@ -417,4 +461,29 @@ class _FakeHttpClientResponse extends Stream<List<int>>
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _AccessGateway extends NasGatewayTransport {
+  _AccessGateway(this.code);
+  final String code;
+  int reads = 0;
+  void Function()? onList;
+  String invalidField = 'none';
+  @override
+  Future<Map<String, dynamic>> listApps(WifiBinding binding) async {
+    onList?.call();
+    throw NasGatewayException(code, '无法获取列表');
+  }
+
+  @override
+  Future<NasGatewayHttpResult?> tryReadState(WifiBinding binding) async {
+    reads++;
+    return NasGatewayHttpResult(200, {
+      'deviceId': binding.deviceId,
+      'appInstanceId': binding.tokenId,
+      'bindingState': 'active',
+      'stale': true,
+      if (invalidField != 'none') invalidField: 'mismatch',
+    });
+  }
 }
