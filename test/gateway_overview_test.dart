@@ -78,5 +78,11 @@ void main() {
     expect(count, 0);
     await tester.tap(find.text('手机端网关'));
     expect(count, 1);
+    expect(find.text('修改网关连接'), findsNothing);
+    await tester.ensureVisible(find.text('高级设置'));
+    await tester.tap(find.text('高级设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('修改网关连接'), findsOneWidget);
+    expect(count, 1);
   });
 }

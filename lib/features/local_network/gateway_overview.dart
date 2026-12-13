@@ -41,48 +41,43 @@ class GatewayOverview extends StatelessWidget {
     final message = checking
         ? '正在核对手机授权…'
         : rejected
-            ? '网关拒绝了这部手机的凭据。可使用成员邀请，或在下方恢复绑定。'
+            ? '手机授权已失效，请重新加入或恢复绑定。'
             : active
                 ? accessMessage ?? '已保存本机绑定，等待验证。'
-                : '首次配置请先连接设备 WiFi。已有其他手机绑定时，可直接使用邀请。';
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(18),
-        child:
-            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          Text(device == null ? '连接设备' : '设备 $device',
-              style: theme.textTheme.titleLarge),
-          const SizedBox(height: 18),
-          _line(context, Icons.hub_outlined, '设备与网关', channel.message),
-          const Divider(height: 28),
-          _line(context, Icons.phone_android, '这部手机', message,
-              warning: rejected),
-          if (pendingSetup) ...[
-            const SizedBox(height: 12),
-            Text(
-                bluetooth
-                    ? '配置码仅暂存在本页，请核对蓝牙设备后继续。'
-                    : '已暂存配置码。连接蓝牙后可继续，离开本页后需重新导入。',
-                style: theme.textTheme.bodySmall),
-          ] else if (!bluetooth && !active) ...[
-            const SizedBox(height: 12),
-            Text('当前只能保存网关地址。写入设备前需连接蓝牙。', style: theme.textTheme.bodySmall),
-          ],
-          const SizedBox(height: 18),
-          FilledButton.icon(
-              onPressed: busy || checking ? null : action,
-              icon: Icon(icon, size: 20),
-              label: Text(label)),
-          if (!active && !rejected)
-            TextButton(
-                onPressed: busy ? null : onJoin, child: const Text('使用成员邀请加入')),
-          if (busy && !checking) ...[
-            const SizedBox(height: 8),
-            const Text('正在处理，请稍候…', textAlign: TextAlign.center),
-          ],
-        ]),
-      ),
+                : '首次设置需要连接 WiFi。家人已绑定时，可以直接用邀请加入。';
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text(device == null ? '连接设备' : '设备 $device',
+            style: theme.textTheme.titleLarge),
+        const SizedBox(height: 18),
+        _line(context, Icons.hub_outlined, '设备与网关', channel.message),
+        const Divider(height: 28),
+        _line(context, Icons.phone_android, '这部手机', message, warning: rejected),
+        if (pendingSetup) ...[
+          const SizedBox(height: 12),
+          Text(
+              bluetooth
+                  ? '配置码仅暂存在本页，请核对蓝牙设备后继续。'
+                  : '已暂存配置码。连接蓝牙后可继续，离开本页后需重新导入。',
+              style: theme.textTheme.bodySmall),
+        ] else if (!bluetooth && !active) ...[
+          const SizedBox(height: 12),
+          Text('当前只能保存网关地址。写入设备前需连接蓝牙。', style: theme.textTheme.bodySmall),
+        ],
+        const SizedBox(height: 18),
+        FilledButton.icon(
+            onPressed: busy || checking ? null : action,
+            icon: Icon(icon, size: 20),
+            label: Text(label)),
+        if (!active && !rejected)
+          TextButton(
+              onPressed: busy ? null : onJoin, child: const Text('使用成员邀请加入')),
+        if (busy && !checking) ...[
+          const SizedBox(height: 8),
+          const Text('正在处理，请稍候…', textAlign: TextAlign.center),
+        ],
+      ]),
     );
   }
 

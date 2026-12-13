@@ -26,7 +26,7 @@ class GatewaySettings extends StatelessWidget {
     return ExpansionTile(
       key: const PageStorageKey('gateway-settings'),
       title: const Text('网络与网关设置'),
-      subtitle: const Text('更换网络、导入配置或手动设置'),
+      subtitle: const Text('导入配置码或修改网关'),
       leading: const Icon(Icons.tune),
       children: [
         ListTile(
@@ -35,28 +35,37 @@ class GatewaySettings extends StatelessWidget {
             onTap: onScan),
         if (onWifi != null)
           ListTile(
-              title: const Text('配置设备 WiFi'),
+              title: const Text('更换设备 WiFi'),
               subtitle: const Text('选择 2.4 GHz 网络'),
               onTap: onWifi),
         ListTile(
-            title: Text(channel.action),
-            subtitle: Text(channel == DeviceGatewayState.disconnected
-                ? '请先在首页连接设备蓝牙。'
-                : '手动填写设备的 MQTT 地址和账号。'),
-            onTap: onBroker),
-        ListTile(
             title: const Text('手机端网关'),
             subtitle: Text(address == null
-                ? '设置 HTTPS 地址和证书指纹。'
+                ? '还没有设置网关地址'
                 : enabled
                     ? address!
                     : '未启用 · $address'),
             onTap: onGateway),
         ListTile(
-            title: const Text('通过已保存的网关绑定'),
-            subtitle: const Text('需要连接设备蓝牙并已设置手机端网关。'),
+            title: const Text('使用已保存的网关绑定'),
+            subtitle: Text(address == null
+                ? '请先设置手机端网关'
+                : channel == DeviceGatewayState.disconnected
+                    ? '请先连接设备蓝牙'
+                    : '通过蓝牙确认设备身份'),
             onTap: onBind),
-        ListTile(title: const Text('如何获取配置码和连接参数？'), onTap: onHelp),
+        ExpansionTile(
+            key: const PageStorageKey('gateway-manual'),
+            title: const Text('高级设置'),
+            children: [
+              ListTile(
+                  title: Text(channel.action),
+                  subtitle: Text(channel == DeviceGatewayState.disconnected
+                      ? '请先在首页连接设备蓝牙。'
+                      : '手动填写设备的 MQTT 地址和账号。'),
+                  onTap: onBroker),
+              ListTile(title: const Text('如何获取配置码和连接参数？'), onTap: onHelp),
+            ]),
       ],
     );
   }

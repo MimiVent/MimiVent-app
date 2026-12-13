@@ -1,8 +1,7 @@
 import 'dart:async';
-import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:qr_flutter/qr_flutter.dart';
+import 'member_invitation.dart';
+import '../control/device_status_presenter.dart';
 import 'nas_gateway_models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:math';
@@ -343,20 +342,23 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
           {String confirmLabel = '确认'}) async =>
       await showDialog<bool>(
           context: context,
-          builder: (context) =>
-              AlertDialog(title: Text(title), content: Text(text), actions: [
-                TextButton(
-                    onPressed: () => Navigator.pop(context, false),
-                    child: const Text('取消')),
-                FilledButton(
-                    onPressed: () => Navigator.pop(context, true),
-                    child: Text(confirmLabel))
-              ])) ??
+          builder: (context) => AlertDialog(
+                  scrollable: true,
+                  title: Text(title),
+                  content: Text(text),
+                  actions: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(context, false),
+                        child: const Text('取消')),
+                    FilledButton(
+                        onPressed: () => Navigator.pop(context, true),
+                        child: Text(confirmLabel))
+                  ])) ??
       false;
   Future<void> manageClients() async {
     final binding = controller.selected;
     if (binding == null) {
-      TopToast.show(context, '请先选择已加入 网关服务的设备');
+      TopToast.show(context, '请先选择已绑定的设备');
       return;
     }
     setState(() => _managingApps = true);
@@ -369,8 +371,13 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
     } finally {
       if (mounted) setState(() => _managingApps = false);
     }
-    if (!mounted) return;
+    if (!mounted || controller.selected != binding) return;
     final clients = (data['apps'] as List).cast<Map<String, dynamic>>();
+    String clientName(Map<String, dynamic> client) {
+      final name = (client['name'] as String).trim();
+      return name.isEmpty ? '未命名手机' : name;
+    }
+
     final currentAppId = data['currentAppInstanceId'] as String;
     final dialogHeight = min(440.0, max(120.0, clients.length * 72.0));
     final target = await showDialog<String>(
@@ -391,11 +398,15 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                     final revoked = client['revoked'] == true;
                     return ListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: Text(client['name'] as String),
+                      title: Text(clientName(client)),
                       subtitle: Text([
-                        '已加入手机',
-                        if (isCurrent) '当前手机',
-                        if (revoked) '已撤销',
+                        if (isCurrent)
+                          '这部手机'
+                        else if (revoked)
+                          '已撤销'
+                        else
+                          '已授权',
+                        appId.substring(0, 8),
                       ].join(' · ')),
                       trailing: !isCurrent && !revoked
                           ? IconButton(
@@ -417,14 +428,18 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
         ],
       ),
     );
-    if (!mounted || target == null) return;
-    if (!await confirm('撤销此手机授权', '该手机将无法继续使用 网关控制和同步；其他手机不受影响。') || !mounted) {
-      return;
-    }
+    if (!mounted || target == null || controller.selected != binding) return;
+    final name = clientName(
+        clients.firstWhere((item) => item['appInstanceId'] == target));
+    if (!await confirm('撤销手机授权？',
+            '「$name」(${target.substring(0, 8)}) 将无法再通过网关控制设备 ${binding.deviceId.substring(0, 8)}。其他手机不受影响。',
+            confirmLabel: '撤销授权') ||
+        !mounted ||
+        controller.selected != binding) return;
     setState(() => _managingApps = true);
     try {
       await controller.gatewayTransport.revokeApp(binding, target);
-      if (mounted) TopToast.show(context, '已撤销该手机的 网关访问权限');
+      if (mounted) TopToast.show(context, '已撤销「$name」的网关权限');
     } catch (error) {
       if (mounted) TopToast.show(context, '$error');
     } finally {
@@ -657,237 +672,103 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
     return generated;
   }
 
-  /// 生成「加入码」：网关地址 + 证书指纹 + 邀请码 + 设备标识，打包成一段文本。
-  /// 另一部手机粘贴即可加入，不需要手抄 64 位指纹。
   Future<void> showJoinCode(WifiBinding binding) async {
-    final config = await controller.gatewayTransport.loadConfig();
-    if (!mounted) return;
-    final baseUrl = config['url'] ?? '';
-    final pin = config['certificatePin'] ?? '';
-    if (baseUrl.isEmpty) {
-      TopToast.show(context, '请先设置并保存 网关地址');
-      return;
-    }
-    debugPrint(
-        '[join] start device=${binding.deviceId} url=$baseUrl pinLen=${pin.length}');
+    if (_managingApps || controller.selected != binding) return;
+    setState(() => _managingApps = true);
     try {
+      final config = await controller.gatewayTransport.loadConfig();
+      if (!mounted || controller.selected != binding) return;
+      final url = config['url'] ?? '';
+      final pin = config['certificatePin'] ?? '';
+      if (url.isEmpty || pin.isEmpty) {
+        TopToast.show(context, '请先设置手机端网关');
+        return;
+      }
       final invite = await controller.gatewayTransport
           .createInvite(binding)
           .timeout(const Duration(seconds: 10));
-      if (!mounted) return;
-      final code = invite['inviteCode']?.toString() ?? '';
-      debugPrint('[join] invite ok codeLen=${code.length}');
-      if (code.isEmpty) {
-        TopToast.show(context, '网关未返回邀请码');
+      if (!mounted || controller.selected != binding) return;
+      final code = invite['inviteCode'];
+      if (invite['deviceId'] != binding.deviceId ||
+          code is! String ||
+          !RegExp(r'^[A-Za-z0-9_-]{43}$').hasMatch(code)) {
+        TopToast.show(context, '未取得当前设备的邀请，请重试');
         return;
       }
-      final payload = base64Url
-          .encode(utf8.encode('$baseUrl|$pin|$code|${binding.deviceId}'));
-      debugPrint('[join] payloadLen=${payload.length} mounted=$mounted');
-      if (!mounted) return;
+      final expires = invite['expiresAt'];
       await showDialog<void>(
-        context: context,
-        builder: (dialogContext) {
-          final screen = MediaQuery.sizeOf(dialogContext);
-          final dialogWidth = min(420.0, screen.width - 40);
-          final dialogHeight = min(680.0, screen.height - 48);
-          final qrSize = min(232.0, dialogWidth - 72);
-          return Dialog(
-            child: SizedBox(
-              width: dialogWidth,
-              height: dialogHeight,
-              child: Padding(
-                padding: const EdgeInsets.all(20),
-                child: Column(
-                  children: [
-                    Text('邀请另一部手机加入',
-                        style: Theme.of(dialogContext).textTheme.titleLarge),
-                    const SizedBox(height: 8),
-                    const Text('让另一部手机打开“用加入码加入”，扫描二维码。邀请码 24 小时内有效且仅可使用一次。'),
-                    const SizedBox(height: 12),
-                    Expanded(
-                      child: SingleChildScrollView(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(8),
-                              decoration: BoxDecoration(
-                                color: Colors.white,
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: SizedBox.square(
-                                dimension: qrSize,
-                                child: QrImageView(
-                                  data: payload,
-                                  version: QrVersions.auto,
-                                  size: qrSize,
-                                  errorCorrectionLevel: QrErrorCorrectLevel.M,
-                                  backgroundColor: Colors.white,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(height: 12),
-                            const Align(
-                              alignment: Alignment.centerLeft,
-                              child: Text('也可以复制加入码，发送给对方：'),
-                            ),
-                            const SizedBox(height: 6),
-                            SelectableText(payload,
-                                style: const TextStyle(
-                                    fontFamily: 'monospace', fontSize: 12)),
-                          ],
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        TextButton(
-                          onPressed: () async {
-                            try {
-                              await Clipboard.setData(
-                                  ClipboardData(text: payload));
-                            } catch (error) {
-                              debugPrint('[join] clipboard failed: $error');
-                            }
-                            if (!dialogContext.mounted) return;
-                            TopToast.show(dialogContext, '加入码已复制');
-                          },
-                          child: const Text('复制加入码'),
-                        ),
-                        TextButton(
-                          onPressed: () => Navigator.pop(dialogContext),
-                          child: const Text('完成'),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          );
-        },
-      );
-      debugPrint('[join] dialog closed');
+          context: context,
+          builder: (_) => MemberInviteDialog(
+              invitation: MemberInvitation(url, pin, code, binding.deviceId),
+              expiresAt: expires is int
+                  ? DateTime.fromMillisecondsSinceEpoch(expires)
+                  : null));
     } on NasGatewayException catch (error) {
-      debugPrint('[join] createInvite failed: ${error.code} ${error.message}');
+      if (!mounted || controller.selected != binding) return;
       if (error.code == 'AUTH_REQUIRED' || error.code == 'ADMIN_REQUIRED') {
-        if (mounted) {
-          setState(() {
-            _gatewayAccessValid = false;
-            _gatewayAccessRejected = error.code == 'AUTH_REQUIRED';
-            _gatewayAccessMessage = error.code == 'AUTH_REQUIRED'
-                ? '此手机的网关授权已清除或失效，请先重新加入/绑定'
-                : '网关仍启用了旧版管理员限制，请更新 Gateway 后重试';
-          });
-        }
+        setState(() {
+          _gatewayAccessValid = false;
+          _gatewayAccessRejected = error.code == 'AUTH_REQUIRED';
+          _gatewayAccessMessage =
+              _gatewayAccessRejected ? '手机授权已失效，请重新加入。' : '请更新网关后再邀请成员。';
+        });
       }
-      if (mounted) TopToast.show(context, '${error.message}（${error.code}）');
+      TopToast.show(context, error.message);
     } on TimeoutException {
-      debugPrint('[join] createInvite timeout');
-      if (mounted) TopToast.show(context, '生成加入码超时：网关无响应');
-    } catch (error) {
-      debugPrint('[join] createInvite error: $error');
-      if (mounted) TopToast.show(context, '生成加入码失败：$error');
+      if (mounted) TopToast.show(context, '网关未响应，请稍后重试');
+    } catch (_) {
+      if (mounted) TopToast.show(context, '未能生成邀请，请检查网关连接');
+    } finally {
+      if (mounted) setState(() => _managingApps = false);
     }
   }
 
-  /// 另一部手机：粘贴加入码 → 保存网关配置 → 兑换凭据 → 保存本机记录。
   Future<void> joinWithCode() async {
-    final input = TextEditingController();
-    final code = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('用加入码加入'),
-        content: TextField(
-          controller: input,
-          maxLines: 4,
-          decoration: const InputDecoration(
-            labelText: '加入码',
-            hintText: '粘贴另一部手机生成的整段文本',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () async {
-              // 用 dialog 自己的 context：用页面 context 会让 dialog 的 element
-              // 依赖页面 Navigator，关闭时残留依赖触发 _dependents.isEmpty。
-              final scanned = await Navigator.of(dialogContext).push<String>(
+    if (_managingApps) return;
+    final result = await showDialog<(MemberInvitation, String)>(
+        context: context,
+        builder: (_) => MemberJoinDialog(
+            scan: (dialogContext) => Navigator.of(dialogContext).push<String>(
                 MaterialPageRoute(
-                  builder: (_) => const NasSetupQrScannerPage(rawMode: true),
-                ),
-              );
-              if (scanned != null && scanned.isNotEmpty) {
-                input.text = scanned;
-              }
-            },
-            child: const Text('扫码'),
-          ),
-          TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              child: const Text('取消')),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, input.text.trim()),
-            child: const Text('加入'),
-          ),
-        ],
-      ),
-    );
-    _disposeLater([input]);
-    if (code == null || code.isEmpty || !mounted) return;
+                    builder: (_) =>
+                        const NasSetupQrScannerPage(rawMode: true)))));
+    if (!mounted || result == null || _managingApps) return;
+    final (invite, name) = result;
+    final deviceId = invite.deviceId;
+    setState(() => _managingApps = true);
     try {
-      final parts =
-          utf8.decode(base64Url.decode(base64Url.normalize(code))).split('|');
-      if (parts.length != 4) {
-        TopToast.show(context, '加入码格式无效');
-        return;
-      }
-      final gatewayUrl = parts[0];
-      final certificatePin = parts[1];
-      final inviteCode = parts[2];
-      final deviceId = parts[3];
-      if (!RegExp(r'^[0-9a-f]{32}$').hasMatch(deviceId)) {
-        TopToast.show(context, '加入码里的设备标识无效');
-        return;
-      }
-      await controller.gatewayTransport.saveConfig(
-        url: gatewayUrl,
-        certificatePin: certificatePin,
-        enabled: true,
-      );
-      _pendingSetup.clear();
-      _invalidateGatewayAccess();
-      gatewayConfig = await controller.gatewayTransport.loadConfig();
+      final transport = controller.gatewayTransport;
+      final current = await transport.loadConfig();
       if (!mounted) return;
-      setState(() {});
+      if ((current['url'] ?? '').isNotEmpty &&
+          (current['url'] != invite.url ||
+              current['certificatePin'] != invite.pin)) {
+        if (!await confirm('切换手机端网关？', '加入后将使用 ${invite.url}，原网关下的设备可能暂时无法控制。',
+                confirmLabel: '切换并加入') ||
+            !mounted) return;
+      }
       final appInstanceId = await localAppInstanceId();
-      final issued = await controller.gatewayTransport.redeemInvite(
-        inviteCode: inviteCode,
-        appInstanceId: appInstanceId,
-        name: '手机',
-      );
       if (!mounted) return;
-      final issuedInstance = issued['appInstanceId']?.toString();
-      final appToken = issued['appToken']?.toString();
-      if (issuedInstance == null || appToken == null) {
-        TopToast.show(context, '网关未返回有效凭据');
-        return;
-      }
-      final binding = WifiBinding(
-        deviceId: deviceId,
-        tokenId: issuedInstance,
-        token: appToken,
-        pin: '',
-        host: '',
-        clientId: 'gateway',
-        state: 'active',
-      );
+      final binding = await transport.redeemInvite(
+          inviteCode: invite.code,
+          appInstanceId: appInstanceId,
+          name: name.isEmpty ? '手机' : name,
+          url: invite.url,
+          certificatePin: invite.pin,
+          deviceId: deviceId);
+      if (!mounted) return;
       await controller.persist([
         ...controller.records.where((r) => r.deviceId != deviceId),
         binding,
       ]);
+      if (!mounted) return;
+      await transport.saveConfig(
+          url: invite.url, certificatePin: invite.pin, enabled: true);
+      if (!mounted) return;
+      _pendingSetup.clear();
+      _invalidateGatewayAccess();
+      gatewayConfig = await transport.loadConfig();
+      if (!mounted) return;
       controller.select(binding);
       if (mounted) {
         setState(() {});
@@ -902,9 +783,19 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
         }
       }
     } on NasGatewayException catch (error) {
-      if (mounted) TopToast.show(context, '${error.message}（${error.code}）');
-    } catch (error) {
-      if (mounted) TopToast.show(context, '加入失败：$error');
+      if (mounted) {
+        TopToast.show(
+            context,
+            switch (error.code) {
+              'INVITE_INVALID_OR_EXPIRED' => '邀请已失效或已使用，请让对方重新生成。',
+              'APP_LIMIT_REACHED' => '已达到手机数量上限，请先移除不用的手机。',
+              _ => error.message,
+            });
+      }
+    } catch (_) {
+      if (mounted) TopToast.show(context, '加入未完成，请检查本机绑定记录和网关设置。');
+    } finally {
+      if (mounted) setState(() => _managingApps = false);
     }
   }
 
@@ -1327,245 +1218,242 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
     final canGenerateJoinCode = b != null &&
         b.state == 'active' &&
         gatewayConfigured &&
-        !_gatewayAccessRejected &&
+        !(accessMatches && _gatewayAccessRejected) &&
         !c.busy;
-    return Scaffold(
-        appBar: AppBar(title: const Text('设备网络与网关控制')),
-        body: SingleChildScrollView(
-            key: const PageStorageKey("wifi-binding-nas-list"),
-            padding: const EdgeInsets.all(16),
-            // 用 Column 而不是 ListView：本页 children 数量随 records/status 变化，
-            // Sliver 的按索引复用会让 element 树错位（sliver_multi_box_adaptor 断言）。
-            child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (c.records.length > 1)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
-                      // 用字符串键而不是对象值：避免同值多 item 与对象引用比较的断言。
-                      child: DropdownButtonFormField<String>(
-                        isExpanded: true,
-                        key: ValueKey('device-selector-${c.records.length}'),
-                        value: b == null || !c.records.any((r) => r == b)
-                            ? null
-                            : '${b.deviceId}:${b.tokenId}',
-                        decoration: const InputDecoration(labelText: '选择设备'),
-                        items: [
-                          for (final record in c.records)
-                            DropdownMenuItem(
-                              value: '${record.deviceId}:${record.tokenId}',
-                              child: Text(
-                                  '设备 ${record.deviceId.substring(0, 8)} · '
-                                  '${record.state == 'active' ? '已绑定' : '需处理'}'),
-                            ),
-                        ],
-                        onChanged: c.busy
-                            ? null
-                            : (key) {
-                                if (key == null) return;
-                                for (final record in c.records) {
-                                  if ('${record.deviceId}:${record.tokenId}' ==
-                                      key) {
-                                    c.select(record);
-                                    unawaited(
-                                        _refreshGatewayAccess(binding: record));
-                                    return;
-                                  }
-                                }
-                              },
-                      ),
+    final body = SingleChildScrollView(
+        key: const PageStorageKey("wifi-binding-nas-list"),
+        padding: const EdgeInsets.all(16),
+        // 用 Column 而不是 ListView：本页 children 数量随 records/status 变化，
+        // Sliver 的按索引复用会让 element 树错位（sliver_multi_box_adaptor 断言）。
+        child:
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          if (_managingApps) const LinearProgressIndicator(),
+          if (c.records.length > 1)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              // 用字符串键而不是对象值：避免同值多 item 与对象引用比较的断言。
+              child: DropdownButtonFormField<String>(
+                isExpanded: true,
+                key: ValueKey('device-selector-${c.records.length}'),
+                value: b == null || !c.records.any((r) => r == b)
+                    ? null
+                    : '${b.deviceId}:${b.tokenId}',
+                decoration: const InputDecoration(labelText: '选择设备'),
+                items: [
+                  for (final record in c.records)
+                    DropdownMenuItem(
+                      value: '${record.deviceId}:${record.tokenId}',
+                      child: Text('设备 ${record.deviceId.substring(0, 8)} · '
+                          '${record.state == 'active' ? '已绑定' : '需处理'}'),
                     ),
-                  GatewayOverview(
-                    device: b?.deviceId.substring(0, 8),
-                    channel: deviceGateway,
-                    active: b?.state == 'active',
-                    busy: c.busy,
-                    checking: _gatewayAccessChecking,
-                    rejected: accessMatches && _gatewayAccessRejected,
-                    accessMessage: accessMatches ? _gatewayAccessMessage : null,
-                    pendingSetup: _pendingNasSetupConfig != null,
-                    onScan: importNasSetupQr,
-                    onJoin: joinWithCode,
-                    onRetry: applyPendingNasMqttConfig,
-                    onVerify:
-                        canVerifyGateway ? () => _verifyNasState(b) : null,
-                  ),
-                  const SizedBox(height: 12),
-                  if (s != null && s['deviceId'] == b?.deviceId && b != null)
-                    Card(
-                      child: Padding(
-                        padding: const EdgeInsets.all(16),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(children: [
-                              const Icon(Icons.check_circle_outline),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                  child: Text('上次读取的设备状态',
-                                      style: Theme.of(context)
-                                          .textTheme
-                                          .titleSmall)),
-                            ]),
-                            const SizedBox(height: 8),
-                            Text('风机：${s['fan'] == true ? '运行' : '待机'}  ·  '
-                                '模式：${s['mode']}  ·  阶段：${s['phase']}'),
-                            Text(
-                                '固件 ${s['firmware']}  ·  网关收到状态 ${_stateAgeLabel(stateAgeMs)}'),
-                          ],
-                        ),
-                      ),
+                ],
+                onChanged: c.busy
+                    ? null
+                    : (key) {
+                        if (key == null) return;
+                        for (final record in c.records) {
+                          if ('${record.deviceId}:${record.tokenId}' == key) {
+                            c.select(record);
+                            unawaited(_refreshGatewayAccess(binding: record));
+                            return;
+                          }
+                        }
+                      },
+              ),
+            ),
+          GatewayOverview(
+            device: b?.deviceId.substring(0, 8),
+            channel: deviceGateway,
+            active: b?.state == 'active',
+            busy: c.busy,
+            checking: _gatewayAccessChecking,
+            rejected: accessMatches && _gatewayAccessRejected,
+            accessMessage: accessMatches ? _gatewayAccessMessage : null,
+            pendingSetup: _pendingNasSetupConfig != null,
+            onScan: importNasSetupQr,
+            onJoin: joinWithCode,
+            onRetry: applyPendingNasMqttConfig,
+            onVerify: canVerifyGateway ? () => _verifyNasState(b) : null,
+          ),
+          const SizedBox(height: 12),
+          if (s != null && s['deviceId'] == b?.deviceId && b != null)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(children: [
+                      const Icon(Icons.check_circle_outline),
+                      const SizedBox(width: 8),
+                      Expanded(
+                          child: Text('上次读取的设备状态',
+                              style: Theme.of(context).textTheme.titleSmall)),
+                    ]),
+                    const SizedBox(height: 8),
+                    Text([
+                      if (s['fan'] is bool) s['fan'] == true ? '风机运行中' : '风机已停',
+                      if (s['mode'] is String)
+                        DeviceStatusPresenter.modeTagName(s['mode']),
+                      if (s['firmware'] != null) '固件 ${s['firmware']}',
+                    ].join(' · ')),
+                    Text('网关收到状态 ${_stateAgeLabel(stateAgeMs)}'),
+                  ],
+                ),
+              ),
+            ),
+          if (c.hasPendingControl)
+            Card(
+              color: Theme.of(context).colorScheme.errorContainer,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('上一条 MQTT 控制结果待核对',
+                        style: Theme.of(context).textTheme.titleSmall),
+                    const SizedBox(height: 4),
+                    Text(
+                        '${_pendingAgeLabel(c.pendingRequestAgeMs, c.pendingRequestAgeEstimated)}。上次操作可能已执行，请先检查设备状态。'),
+                    TextButton(
+                      onPressed: c.busy
+                          ? null
+                          : () async {
+                              if (await confirm('结束上次控制结果确认',
+                                      '请先核对设备实际状态。结束确认后，下一次操作会发送新命令。',
+                                      confirmLabel: '我已核对并结束') &&
+                                  mounted) {
+                                await c.finishPendingConfirmation();
+                              }
+                            },
+                      child: const Text('核对设备后结束确认'),
                     ),
-                  if (c.hasPendingControl)
-                    Card(
-                      color: Theme.of(context).colorScheme.errorContainer,
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('上一条 MQTT 控制结果待核对',
-                                style: Theme.of(context).textTheme.titleSmall),
-                            const SizedBox(height: 4),
-                            Text(
-                                '${_pendingAgeLabel(c.pendingRequestAgeMs, c.pendingRequestAgeEstimated)}。上次操作可能已执行，请先检查设备状态。'),
-                            TextButton(
-                              onPressed: c.busy
-                                  ? null
-                                  : () async {
-                                      if (await confirm('结束上次控制结果确认',
-                                              '请先核对设备实际状态。结束确认后，下一次操作会发送新命令。',
-                                              confirmLabel: '我已核对并结束') &&
-                                          mounted) {
-                                        await c.finishPendingConfirmation();
-                                      }
-                                    },
-                              child: const Text('核对设备后结束确认'),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  if (c.controlNotice != null || c.error != null)
-                    Card(
-                      color: c.error == null
-                          ? Theme.of(context).colorScheme.secondaryContainer
-                          : Theme.of(context).colorScheme.errorContainer,
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Text(c.error ?? c.controlNotice!),
-                      ),
-                    ),
-                  const SizedBox(height: 8),
-                  if (b?.state == 'active')
-                    ExpansionTile(
-                      key: const PageStorageKey('gateway-members'),
-                      leading: const Icon(Icons.group_outlined),
-                      title: const Text('家庭成员'),
-                      subtitle: const Text('邀请手机加入或管理已有授权'),
-                      children: [
-                        ListTile(
-                            title: const Text('生成成员邀请二维码'),
-                            onTap: canGenerateJoinCode
-                                ? () => showJoinCode(b)
-                                : null),
-                        ListTile(
-                            title: const Text('使用成员邀请加入'),
-                            onTap: c.busy ? null : joinWithCode),
-                        ListTile(
-                            title: const Text('管理已授权手机'),
-                            subtitle: Text(
-                                gatewayAuthorized ? '查看成员或撤销访问权限' : '请先验证手机授权'),
-                            onTap: c.busy || _managingApps || !gatewayAuthorized
-                                ? null
-                                : manageClients),
-                      ],
-                    ),
-                  GatewaySettings(
-                    channel: deviceGateway,
-                    address: gatewayConfigured ? (gateway?['url']) : null,
-                    enabled: gatewayEnabled,
-                    onWifi: c.busy ? null : widget.onOpenWifiProvisioning,
-                    onScan: c.busy ? null : importNasSetupQr,
-                    onBind:
-                        c.busy || !widget.ble.isConnected || !gatewayConfigured
-                            ? null
-                            : _bindSavedGateway,
-                    onBroker: c.busy || !widget.ble.isConnected
+                  ],
+                ),
+              ),
+            ),
+          if (c.controlNotice != null || c.error != null)
+            Card(
+              color: c.error == null
+                  ? Theme.of(context).colorScheme.secondaryContainer
+                  : Theme.of(context).colorScheme.errorContainer,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(c.error ?? c.controlNotice!),
+              ),
+            ),
+          const SizedBox(height: 8),
+          if (b?.state == 'active')
+            ExpansionTile(
+              key: const PageStorageKey('gateway-members'),
+              leading: const Icon(Icons.group_outlined),
+              title: const Text('家庭成员'),
+              subtitle: const Text('邀请家人、管理已授权手机'),
+              children: [
+                ListTile(
+                    title: const Text('邀请家庭成员'),
+                    subtitle: Text(!gatewayConfigured
+                        ? '请先设置手机端网关'
+                        : accessMatches && _gatewayAccessRejected
+                            ? '这部手机需要重新加入'
+                            : '生成一次性二维码或复制加入码'),
+                    onTap: canGenerateJoinCode ? () => showJoinCode(b) : null),
+                ListTile(
+                    title: const Text('使用成员邀请加入'),
+                    onTap: c.busy ? null : joinWithCode),
+                ListTile(
+                    title: const Text('管理已授权手机'),
+                    subtitle:
+                        Text(gatewayAuthorized ? '查看成员或撤销访问权限' : '请先验证手机授权'),
+                    onTap: c.busy || _managingApps || !gatewayAuthorized
                         ? null
-                        : configureMqtt,
-                    onGateway: c.busy ? null : configureNasGateway,
-                    onHelp: () => showNasSetupGuide(context),
+                        : manageClients),
+              ],
+            ),
+          GatewaySettings(
+            channel: deviceGateway,
+            address: gatewayConfigured ? (gateway?['url']) : null,
+            enabled: gatewayEnabled,
+            onWifi: c.busy ? null : widget.onOpenWifiProvisioning,
+            onScan: c.busy ? null : importNasSetupQr,
+            onBind: c.busy || !widget.ble.isConnected || !gatewayConfigured
+                ? null
+                : _bindSavedGateway,
+            onBroker: c.busy || !widget.ble.isConnected ? null : configureMqtt,
+            onGateway: c.busy ? null : configureNasGateway,
+            onHelp: () => showNasSetupGuide(context),
+          ),
+          ExpansionTile(
+            key: const PageStorageKey('gateway-recovery'),
+            leading: const Icon(Icons.build_outlined),
+            title: const Text('绑定与恢复'),
+            subtitle: const Text('恢复绑定、移除记录或重置授权'),
+            childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+            children: [
+              if (b != null)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('绑定状态'),
+                  subtitle: Text(gatewayAuthorized ? '手机授权已验证' : '本机记录尚未验证'),
+                  trailing: TextButton(
+                    onPressed: c.busy || !widget.ble.isConnected
+                        ? null
+                        : _bindSavedGateway,
+                    child: const Text('绑定 / 恢复'),
                   ),
-                  ExpansionTile(
-                    key: const PageStorageKey('gateway-recovery'),
-                    leading: const Icon(Icons.build_outlined),
-                    title: const Text('绑定与恢复'),
-                    subtitle: const Text('恢复绑定、移除记录或重置授权'),
-                    childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-                    children: [
-                      if (b != null)
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('绑定状态'),
-                          subtitle:
-                              Text(gatewayAuthorized ? '手机授权已验证' : '本机记录尚未验证'),
-                          trailing: TextButton(
-                            onPressed: c.busy || !widget.ble.isConnected
-                                ? null
-                                : _bindSavedGateway,
-                            child: const Text('绑定 / 恢复'),
-                          ),
-                        ),
-                      if (b != null)
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: const Text('移除此手机的设备记录'),
-                          subtitle: const Text('只清理本机记录，不会撤销设备端授权'),
-                          onTap: c.busy
-                              ? null
-                              : () async {
-                                  if (await confirm(
-                                          '移除本机记录', '设备仍保留对此手机的授权。') &&
-                                      mounted) {
-                                    await c.run(c.removeSelected);
-                                  }
-                                },
-                        ),
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('重置设备服务授权'),
-                        subtitle: const Text('所有已授权手机均可重置；重置操作需连接蓝牙'),
-                        textColor: Theme.of(context).colorScheme.error,
-                        onTap: c.busy || !widget.ble.isConnected
-                            ? null
-                            : () async {
-                                if (await confirm('重置设备服务授权',
-                                        '会清除设备 token、网关服务凭据和所有手机授权。重置后需重新配置设备，并重新邀请每部手机。确定重置？') &&
-                                    mounted) {
-                                  await c.resetDeviceServiceAuthorization();
-                                }
-                              },
-                      ),
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text('重置本机 WiFi 凭据'),
-                        subtitle: const Text('仅用于安全存储损坏后的恢复；需重新绑定'),
-                        onTap: c.busy
-                            ? null
-                            : () async {
-                                if (await confirm('重置本机 WiFi 凭据',
-                                        '删除本机保存的 WiFi 凭据和加密密钥。设备端授权不会删除。') &&
-                                    mounted) {
-                                  await c.resetLocalRecords();
-                                }
-                              },
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  Text('固件升级请在首页连接蓝牙后操作。',
-                      style: Theme.of(context).textTheme.bodySmall),
-                ])));
+                ),
+              if (b != null)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('移除本机记录'),
+                  subtitle: const Text('只清理本机记录，不会撤销设备端授权'),
+                  onTap: c.busy
+                      ? null
+                      : () async {
+                          if (await confirm('移除本机记录', '设备仍保留对此手机的授权。') &&
+                              mounted) {
+                            await c.run(c.removeSelected);
+                          }
+                        },
+                ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('重置设备服务授权'),
+                subtitle: const Text('需要连接蓝牙，重置后所有手机都要重新加入'),
+                textColor: Theme.of(context).colorScheme.error,
+                onTap: c.busy || !widget.ble.isConnected
+                    ? null
+                    : () async {
+                        if (await confirm(
+                                '重置设备服务授权', '将清除设备和网关的授权信息，所有手机都要重新加入。确定重置？') &&
+                            mounted) {
+                          await c.resetDeviceServiceAuthorization();
+                        }
+                      },
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('重置本机 WiFi 凭据'),
+                subtitle: const Text('仅用于安全存储损坏后的恢复；需重新绑定'),
+                onTap: c.busy
+                    ? null
+                    : () async {
+                        if (await confirm('重置本机 WiFi 凭据',
+                                '删除本机保存的 WiFi 凭据和加密密钥。设备端授权不会删除。') &&
+                            mounted) {
+                          await c.resetLocalRecords();
+                        }
+                      },
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text('固件升级请在首页连接蓝牙后操作。',
+              style: Theme.of(context).textTheme.bodySmall),
+        ]));
+    return Scaffold(
+        appBar: AppBar(title: const Text('设备管理')),
+        body: SafeArea(
+            child: AbsorbPointer(absorbing: _managingApps, child: body)));
   }
 }

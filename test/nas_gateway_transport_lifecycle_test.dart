@@ -11,6 +11,69 @@ import 'package:mimivent_app/features/local_network/wifi_binding.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  for (final scenario in [
+    'expired',
+    'device',
+    'phone',
+    'token',
+    'changed',
+    'ok'
+  ]) {
+    test('邀请兑换 $scenario 在临时网关完成，不提前覆盖已保存配置', () async {
+      SharedPreferences.setMockInitialValues({});
+      final response = Completer<HttpClientResponse>();
+      final client = _FakeHttpClient(response);
+      final transport = NasGatewayTransport(httpClientFactory: () => client);
+      addTearDown(transport.dispose);
+      await transport.saveConfig(
+          url: 'https://old.example.test',
+          certificatePin: 'a' * 64,
+          enabled: true);
+      final old = await transport.loadConfig();
+      final pending = transport.redeemInvite(
+          inviteCode: 'x' * 43,
+          appInstanceId: 'b' * 32,
+          name: '家庭手机',
+          deviceId: 'c' * 32,
+          url: 'https://new.example.test',
+          certificatePin: 'd' * 64);
+      await client.requestStarted.future;
+      expect(client.uri?.host, 'new.example.test');
+      expect(client.uri?.path, '/api/v1/invites/redeem');
+      expect(await transport.loadConfig(), old);
+      if (scenario == 'changed') {
+        await transport.saveConfig(
+            url: 'https://other.example.test',
+            certificatePin: 'f' * 64,
+            enabled: true);
+      }
+      response.complete(_FakeHttpClientResponse(
+          scenario == 'expired' ? 403 : 200,
+          utf8.encode(jsonEncode(scenario == 'expired'
+              ? {'error': 'INVITE_INVALID_OR_EXPIRED'}
+              : {
+                  'deviceId': scenario == 'device' ? 'd' * 32 : 'c' * 32,
+                  'appInstanceId': scenario == 'phone' ? 'a' * 32 : 'b' * 32,
+                  'appToken': scenario == 'token' ? 'short' : 'x' * 43,
+                }))));
+      if (scenario == 'ok') {
+        expect((await pending).deviceId, 'c' * 32);
+      } else {
+        await expectLater(
+            pending,
+            throwsA(isA<NasGatewayException>().having(
+                (e) => e.code,
+                'code',
+                switch (scenario) {
+                  'expired' => 'INVITE_INVALID_OR_EXPIRED',
+                  'changed' => 'GATEWAY_CONFIG_CHANGED',
+                  _ => 'INVALID_RESPONSE',
+                })));
+      }
+      if (scenario != 'changed') expect(await transport.loadConfig(), old);
+    });
+  }
+
   test('已授权手机列表通过 Gateway 查询并校验当前设备身份', () async {
     SharedPreferences.setMockInitialValues({
       'mimivent.nas_gateway.enabled.v1': true,
@@ -58,11 +121,13 @@ void main() {
     final transport = NasGatewayTransport(httpClientFactory: () => client);
     final revokeFuture = transport.revokeApp(_binding(), 'c' * 32);
     await client.requestStarted.future;
-    response.complete(_FakeHttpClientResponse(200, utf8.encode(jsonEncode({
-      'deviceId': 'a' * 32,
-      'appInstanceId': 'c' * 32,
-      'revoked': true,
-    }))));
+    response.complete(_FakeHttpClientResponse(
+        200,
+        utf8.encode(jsonEncode({
+          'deviceId': 'a' * 32,
+          'appInstanceId': 'c' * 32,
+          'revoked': true,
+        }))));
 
     await revokeFuture;
     expect(client.method, 'DELETE');

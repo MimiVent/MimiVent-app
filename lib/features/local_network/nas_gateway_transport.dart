@@ -154,13 +154,7 @@ class NasGatewayTransport {
     };
   }
 
-  Future<void> saveConfig({
-    required String url,
-    required String certificatePin,
-    required bool enabled,
-  }) async {
-    final value = url.trim();
-    final pin = certificatePin.trim().toLowerCase();
+  void _validateConfig(String value, String pin, bool enabled) {
     if (enabled && value.isEmpty) {
       throw const FormatException('请填写网关 HTTPS 地址');
     }
@@ -184,6 +178,16 @@ class NasGatewayTransport {
     if (enabled && pin.isEmpty) {
       throw const FormatException('请填写 64 位 HTTPS 证书 SHA-256 指纹');
     }
+  }
+
+  Future<void> saveConfig({
+    required String url,
+    required String certificatePin,
+    required bool enabled,
+  }) async {
+    final value = url.trim();
+    final pin = certificatePin.trim().toLowerCase();
+    _validateConfig(value, pin, enabled);
     // 跨 Transport 实例使旧请求失效，避免旧 NAS/证书的迟到响应污染当前会话。
     _configurationUpdating = true;
     _invalidateAllClients();
@@ -249,8 +253,9 @@ class NasGatewayTransport {
     Map<String, dynamic>? body,
     Map<String, String> headers = const {},
     String method = 'POST',
+    Map<String, String>? endpoint,
   }) async {
-    final config = await loadConfig();
+    final config = endpoint ?? await loadConfig();
     // 首次配置时网关还未启用（enabled 开关用于“是否走网关控制”），
     // 这里只要求已填写地址与证书指纹。
     final baseUrl = config['url'] ?? '';
@@ -453,14 +458,46 @@ class NasGatewayTransport {
       '网关手机管理失败（$code）';
 
   /// 新手机用邀请码兑换自己的访问凭据；不需要设备蓝牙。
-  Future<Map<String, dynamic>> redeemInvite({
+  /// 邀请可能属于另一台网关。兑换期间保持当前网关及其连接不变。
+  Future<WifiBinding> redeemInvite({
     required String inviteCode,
     required String appInstanceId,
     required String name,
-  }) =>
-      _setupRequest('/api/v1/invites/redeem',
+    required String deviceId,
+    required String url,
+    required String certificatePin,
+  }) async {
+    final generation = _captureConfigurationGeneration();
+    if (generation == null) throw _configurationChanged();
+    _validateConfig(url, certificatePin, true);
+    final candidate =
+        NasGatewayTransport(httpClientFactory: _httpClientFactory);
+    try {
+      final issued = await candidate._setupRequest('/api/v1/invites/redeem',
+          endpoint: {'url': url, 'certificatePin': certificatePin},
           body: {'inviteCode': inviteCode, 'name': name},
           headers: {'x-app-instance-id': appInstanceId});
+      if (!_isCurrentConfiguration(generation)) throw _configurationChanged();
+      if (issued['deviceId'] != deviceId ||
+          issued['appInstanceId'] != appInstanceId ||
+          issued['appToken'] is! String ||
+          !RegExp(r'^[A-Za-z0-9_-]{43}$')
+              .hasMatch(issued['appToken'] as String)) {
+        throw const NasGatewayException(
+            'INVALID_RESPONSE', '网关返回的设备或手机授权信息不匹配');
+      }
+      return WifiBinding(
+          deviceId: deviceId,
+          tokenId: appInstanceId,
+          token: issued['appToken'] as String,
+          pin: '',
+          host: '',
+          clientId: 'gateway',
+          state: 'active');
+    } finally {
+      candidate.dispose();
+    }
+  }
 
   /// 清除 Gateway 侧该设备的全部授权（服务凭据 + 所有手机凭据）。
   /// 设备侧清除服务授权后必须同步调用，否则旧 admin 会阻塞重新配置。
