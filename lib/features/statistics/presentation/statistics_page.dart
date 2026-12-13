@@ -1496,48 +1496,6 @@ class _StatisticsPageState extends State<StatisticsPage> {
     );
   }
 
-  Widget _intervalDetailRow(
-          {required String title,
-          required String detail,
-          required Widget icon}) =>
-      Container(
-        width: double.infinity,
-        height: 52,
-        margin: const EdgeInsets.only(bottom: 4),
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-        decoration: BoxDecoration(
-          color: Colors.white.withOpacity(.035),
-          borderRadius: BorderRadius.circular(7),
-        ),
-        child: Row(
-          children: [
-            SizedBox(width: 20, child: Center(child: icon)),
-            const SizedBox(width: 6),
-            Expanded(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                          color: Colors.white70,
-                          fontSize: 9,
-                          fontWeight: FontWeight.w600)),
-                  if (detail.isNotEmpty)
-                    Text(detail,
-                        maxLines: 2,
-                        overflow: TextOverflow.fade,
-                        style: const TextStyle(
-                            color: MimiVentColors.muted, fontSize: 8)),
-                ],
-              ),
-            ),
-          ],
-        ),
-      );
-
   Widget _dailyBreakdown(List<_DailySummary> days) => Container(
         padding: const EdgeInsets.fromLTRB(15, 14, 15, 5),
         decoration: _cardDecoration(),

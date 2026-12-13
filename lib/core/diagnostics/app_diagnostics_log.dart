@@ -221,14 +221,13 @@ class AppDiagnosticsLog extends ChangeNotifier {
         final day = '${now.year.toString().padLeft(4, '0')}'
             '${now.month.toString().padLeft(2, '0')}'
             '${now.day.toString().padLeft(2, '0')}';
-        final line = jsonEncode({
+        final line = '${jsonEncode({
               'occurredAt': _timestampWithOffset(entry.timestamp),
               'writtenAt': _timestampWithOffset(now),
               'level': entry.level.name,
               'category': entry.category,
               'message': entry.message,
-            }) +
-            '\n';
+            })}\n';
         final byteLength = utf8.encode(line).length;
         var active = _activeLogFile;
         final currentLength =

@@ -168,8 +168,9 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
   }
 
   Future<void> _tryWifiReconnect() async {
-    if (!mounted || _nasRetryInFlight || _manualBle || controller.nasMqttBusy)
+    if (!mounted || _nasRetryInFlight || _manualBle || controller.nasMqttBusy) {
       return;
+    }
     if (_nasRetryAttempts >= 12) {
       _stopNasRetry();
       return;
@@ -195,7 +196,7 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
       }
       diagnostics.info('MQTT 网关 重连', '网关状态同步已恢复，切回 MQTT 网关控制');
     } catch (error) {
-      diagnostics.warning('MQTT 网关 重连', '重试 ${_nasRetryAttempts} 失败：$error');
+      diagnostics.warning('MQTT 网关 重连', '重试 $_nasRetryAttempts 失败：$error');
     } finally {
       _nasRetryInFlight = false;
     }
