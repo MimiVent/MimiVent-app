@@ -366,6 +366,7 @@ class DeviceStatus {
     required this.pauseMs,
     required this.firmware,
     this.minimumAppVersion,
+    this.transportTarget,
     this.capabilities = const {},
     this.gattVersion,
     this.statsRangeApiVersion,
@@ -391,6 +392,11 @@ class DeviceStatus {
   final int pauseMs;
   final String firmware;
   final String? minimumAppVersion;
+  final String? transportTarget;
+
+  // Remote 固件使用蓝牙时仍保留 MQTT TLS 连接，限制单次明细响应的内存峰值。
+  int get bleEventPageSize => transportTarget == 'remote' ? 8 : 32;
+
   final Set<String> capabilities;
   final int? gattVersion;
 
@@ -453,6 +459,7 @@ class DeviceStatus {
         pauseMs: pauseMs ?? this.pauseMs,
         firmware: firmware ?? this.firmware,
         minimumAppVersion: minimumAppVersion ?? this.minimumAppVersion,
+        transportTarget: transportTarget,
         capabilities: capabilities ?? this.capabilities,
         gattVersion: gattVersion ?? this.gattVersion,
         statsRangeApiVersion: statsRangeApiVersion ?? this.statsRangeApiVersion,
@@ -551,6 +558,9 @@ class DeviceStatus {
       // 兼容不返回固件版本号的旧固件；其他控制字段不做默认值回退。
       firmware: firmware as String? ?? '—',
       minimumAppVersion: minimumAppVersion as String?,
+      transportTarget: json['transportTarget'] is String
+          ? json['transportTarget'] as String
+          : null,
       capabilities: rawCapabilities == null
           ? const {}
           : Set<String>.unmodifiable(rawCapabilities.cast<String>()),

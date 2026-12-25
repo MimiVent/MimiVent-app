@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 
 import '../../app/theme/mimivent_theme.dart';
 
+import '../app_version.dart';
+
 /// 提示 App 与设备固件的最低兼容版本和完整功能推荐版本。
 class VersionCompatibilityNotice extends StatelessWidget {
   const VersionCompatibilityNotice({
@@ -21,7 +23,7 @@ class VersionCompatibilityNotice extends StatelessWidget {
   Widget build(BuildContext context) {
     final minimumApp = minimumAppVersion;
     final appComparison =
-        minimumApp == null ? null : _compareVersions(appVersion, minimumApp);
+        minimumApp == null ? null : compareAppToMinimum(appVersion, minimumApp);
     if (minimumApp != null && appComparison != null && appComparison < 0) {
       return _notice(
         icon: Icons.system_update_alt_rounded,

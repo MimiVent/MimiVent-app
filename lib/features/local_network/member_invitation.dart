@@ -149,7 +149,7 @@ class _MemberJoinDialogState extends State<MemberJoinDialog> {
                       FocusScope.of(context).unfocus();
                       final result = await widget.scan(context);
                       if (!mounted || result == null || result.isEmpty) return;
-                      code.text = result;
+                      // 误扫的网关码可能包含密码，扫码结果只做校验，不写入输入框。
                       update(result);
                     },
                     icon: const Icon(Icons.qr_code_scanner),
@@ -158,8 +158,7 @@ class _MemberJoinDialogState extends State<MemberJoinDialog> {
                 TextField(
                     controller: code,
                     autocorrect: false,
-                    enableSuggestions: false,
-                    obscureText: true,
+                    textCapitalization: TextCapitalization.none,
                     onChanged: update,
                     decoration: InputDecoration(
                         labelText: '或粘贴加入码',

@@ -66,7 +66,6 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
   String? _connectedSsid;
   String? _error;
   bool _busy = false;
-  bool _hidePassword = true;
   String? _bindingNotice;
   bool _bindingFailed = false;
   bool _bindingActive = false;
@@ -221,7 +220,6 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
         FocusScope.of(context).unfocus();
         setState(() {
           _state = 'connecting';
-          _hidePassword = true;
         });
         final start = await _request('wifi.configure',
             requestId: _requestId(),
@@ -558,9 +556,8 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
                         focusNode: _passwordFocus,
                         enabled: !_busy,
                         onChanged: (_) => setState(() {}),
-                        obscureText: _hidePassword,
                         autocorrect: false,
-                        enableSuggestions: false,
+                        textCapitalization: TextCapitalization.none,
                         onSubmitted: (_) {
                           if (!invalid && _password.text.isNotEmpty) {
                             unawaited(_configure());
@@ -571,14 +568,7 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
                             helperMaxLines: 3,
                             helperText: invalid
                                 ? '请输入 8–63 位英文、数字或符号，或 64 位十六进制密钥。'
-                                : null,
-                            suffixIcon: IconButton(
-                                tooltip: _hidePassword ? '显示密码' : '隐藏密码',
-                                onPressed: () => setState(
-                                    () => _hidePassword = !_hidePassword),
-                                icon: Icon(_hidePassword
-                                    ? Icons.visibility
-                                    : Icons.visibility_off)))),
+                                : null)),
                     const SizedBox(height: 18),
                     FilledButton(
                         onPressed: _busy || invalid || _password.text.isEmpty

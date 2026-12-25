@@ -1088,8 +1088,8 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
               decoration: const InputDecoration(
                   labelText: 'MQTT 密码',
                   helperText: '与 NAS .env 和 Mosquitto 完全一致；建议使用至少 24 位随机密码'),
-              obscureText: true,
               autocorrect: false,
+              textCapitalization: TextCapitalization.none,
             ),
             Align(
               alignment: Alignment.centerLeft,

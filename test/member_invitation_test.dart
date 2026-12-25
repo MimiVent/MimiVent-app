@@ -38,6 +38,7 @@ void main() {
   testWidgets('小屏大字下先验证加入码，扫码后可填写手机名称', (t) async {
     await show(t, MemberJoinDialog(scan: (_) async => invite.encoded));
     FilledButton button() => t.widget(find.widgetWithText(FilledButton, '加入'));
+    expect(t.widget<TextField>(find.byType(TextField)).obscureText, isFalse);
     expect(button().onPressed, isNull);
     await t.enterText(find.byType(TextField), 'invalid');
     await t.pumpAndSettle();
@@ -56,6 +57,37 @@ void main() {
     expect(button().onPressed, isNull);
     expect(find.text(invite.url), findsNothing);
     expect(t.takeException(), isNull);
+  });
+
+  testWidgets('成员扫码不将网关配置或邀请写进输入框，误扫后仍可重试', (t) async {
+    final gateway = 'mimivent://nas?host=gateway.invalid&gwPort=8444'
+        '&pin=${invite.pin}&mqttPort=1883&mqttUser=demo&mqttPass=demo-only';
+    final scans = <String?>[null, gateway, invite.encoded];
+    await show(t, MemberJoinDialog(scan: (_) async => scans.removeAt(0)));
+    final code = t.widget<TextField>(find.byType(TextField)).controller!;
+    final changes = <String>[];
+    code.addListener(() => changes.add(code.text));
+
+    Future<void> scan() async {
+      await t.ensureVisible(find.text('扫描邀请二维码'));
+      await t.tap(find.text('扫描邀请二维码'));
+      await t.pumpAndSettle();
+    }
+
+    await scan();
+    expect(find.textContaining('请使用完整'), findsNothing);
+    await scan();
+    expect(find.textContaining('请使用完整'), findsOneWidget);
+    expect(code.text, isEmpty);
+    expect(
+        t
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '加入'))
+            .onPressed,
+        isNull);
+    await scan();
+    expect(find.text('确认加入设备'), findsOneWidget);
+    expect(find.text(invite.url), findsOneWidget);
+    expect(changes.where((text) => text.isNotEmpty), isEmpty);
   });
 
   testWidgets('邀请不展示长串，复制失败不报成功，再次复制使用同一份码', (t) async {

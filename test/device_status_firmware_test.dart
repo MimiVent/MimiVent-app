@@ -2,6 +2,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mimivent_app/data/models.dart';
 
 void main() {
+  test('仅 Remote 固件缩小蓝牙事件分页，状态更新保留构建目标', () {
+    for (final target in [null, 'ble', 'nas', 'remote']) {
+      final status = DeviceStatus.fromJson({
+        ...validStatus,
+        if (target != null) 'transportTarget': target,
+      });
+      expect(status.copyWith().bleEventPageSize, target == 'remote' ? 8 : 32);
+    }
+  });
+
   test('设备状态保留固件通过 BLE /api/status 返回的版本号', () {
     final status = DeviceStatus.fromJson({...validStatus, 'firmware': '0.2.0'});
 

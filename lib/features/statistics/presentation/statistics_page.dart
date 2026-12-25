@@ -885,10 +885,34 @@ class _StatisticsPageState extends State<StatisticsPage> {
                             ? '上次记录$cachedAtLabel'
                             : '已同步$cachedAtLabel'
                         : '等待首次同步';
-    return Text(label,
+    final statusText = Text(label,
+        textAlign: TextAlign.center,
         style: TextStyle(
             fontSize: 13,
             color: failed ? MimiVentColors.amber : MimiVentColors.muted));
+    // 保留旧缓存时不能只告诉用户“失败”：给出明确的手动重试入口，
+    // 同步失败也不应把页面退化成空白或只能等待下一次定时刷新。
+    if (!failed || awaitingCustomRange) return statusText;
+    return Wrap(
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 8,
+      children: [
+        statusText,
+        TextButton(
+          key: const ValueKey('statistics-retry-range'),
+          onPressed:
+              _rangeRefreshing ? null : () => unawaited(_loadStatistics()),
+          style: TextButton.styleFrom(
+            foregroundColor: MimiVentColors.mint,
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            minimumSize: const Size(0, 32),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          child: const Text('重试'),
+        ),
+      ],
+    );
   }
 
   Widget _rangePicker() => Container(
@@ -1982,8 +2006,9 @@ class _StatisticsPreview {
     final dayCount = _intValue(json['dayCount']);
     final from =
         DateTime.fromMillisecondsSinceEpoch(_intValue(json['from']) * 1000);
-    final to =
-        DateTime.fromMillisecondsSinceEpoch(_intValue(json['to']) * 1000);
+    // 和固件一致，右端点不包含在内。含今天的查询可能截止到当前时刻。
+    final lastSecond =
+        DateTime.fromMillisecondsSinceEpoch((_intValue(json['to']) - 1) * 1000);
     // 固件单日范围响应使用 summary，不附带多日专用的 days 数组。
     // “更多时间”选择单日仍需展示与多日相同的按日概览，因此从同一份汇总
     // 生成一行；缺失指标保持“—”，不把不可用误显示成真实的 0。
@@ -2092,9 +2117,8 @@ class _StatisticsPreview {
 
     final toiletAvailable = coverage['toilet'] == true;
     return _StatisticsPreview(
-      rangeText: dayCount <= 1
-          ? _date(from)
-          : '${_date(from)} — ${_date(to.subtract(const Duration(days: 1)))}',
+      rangeText:
+          dayCount <= 1 ? _date(from) : '${_date(from)} — ${_date(lastSecond)}',
       runtimeSeconds: runtimeSeconds,
       runtimeMain: runtimeMain,
       runtimeUnit: runtimeUnit,

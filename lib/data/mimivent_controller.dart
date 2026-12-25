@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import '../shared/app_version.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -858,7 +860,7 @@ class MimiVentController extends ChangeNotifier {
       final minimumApp = loadedStatus.minimumAppVersion;
       final appVersion = await _resolveAppVersion();
       final compatible = minimumApp == null ||
-          (appVersion != null && _compareVersions(appVersion, minimumApp) >= 0);
+          (appVersion != null && (compareAppToMinimum(appVersion, minimumApp) ?? -1) >= 0);
       ble.setFirmwareAppCompatible(compatible);
       if (!compatible) {
         _bluetoothControlReady = false;
@@ -940,20 +942,6 @@ class MimiVentController extends ChangeNotifier {
       diagnostics?.warning('版本兼容', '读取 App 版本失败：$error');
       return null;
     }
-  }
-
-  int _compareVersions(String left, String right) {
-    final a = left.split('.').map(int.tryParse).toList();
-    final b = right.split('.').map(int.tryParse).toList();
-    if (a.any((part) => part == null) || b.any((part) => part == null)) {
-      return -1;
-    }
-    for (var i = 0; i < 3; i++) {
-      final av = i < a.length ? a[i]! : 0;
-      final bv = i < b.length ? b[i]! : 0;
-      if (av != bv) return av.compareTo(bv);
-    }
-    return 0;
   }
 
   Future<void> disconnect() async {
@@ -1630,7 +1618,7 @@ class MimiVentController extends ChangeNotifier {
       final minimumApp = loaded.minimumAppVersion;
       final appVersion = await _resolveAppVersion();
       final compatible = minimumApp == null ||
-          (appVersion != null && _compareVersions(appVersion, minimumApp) >= 0);
+          (appVersion != null && (compareAppToMinimum(appVersion, minimumApp) ?? -1) >= 0);
       ble.setFirmwareAppCompatible(compatible);
       status = loaded;
       _updateWifiGattCacheState(loaded);
@@ -1858,6 +1846,7 @@ class MimiVentController extends ChangeNotifier {
             start: DateTime.fromMillisecondsSinceEpoch(queryFrom * 1000),
             end: DateTime.fromMillisecondsSinceEpoch(queryTo * 1000),
             beforeId: beforeId,
+            limit: status?.bleEventPageSize ?? 32,
           ),
         );
         page = {
@@ -2319,6 +2308,7 @@ class MimiVentController extends ChangeNotifier {
         end: DateTime.fromMillisecondsSinceEpoch(storedEnd * 1000).toLocal(),
         offset: offset,
         beforeId: beforeId,
+        limit: status?.bleEventPageSize ?? 32,
         dataEpoch: previous?['eventsDataEpoch'] as String?,
       );
     }
@@ -2328,6 +2318,7 @@ class MimiVentController extends ChangeNotifier {
         end: now.add(const Duration(seconds: 1)),
         offset: offset,
         beforeId: beforeId,
+        limit: status?.bleEventPageSize ?? 32,
         dataEpoch: previous?['eventsDataEpoch'] as String?,
       );
     }
@@ -2336,6 +2327,7 @@ class MimiVentController extends ChangeNotifier {
         now.subtract(const Duration(days: 1)),
         offset: offset,
         beforeId: beforeId,
+        limit: status?.bleEventPageSize ?? 32,
         dataEpoch: previous?['eventsDataEpoch'] as String?,
       );
     }
