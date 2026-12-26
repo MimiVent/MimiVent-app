@@ -197,6 +197,33 @@ void main() {
     }
   });
 
+  testWidgets('统计范围无缓存且网关失败时主体可重试', (tester) async {
+    final gateway = _FakeNasGateway();
+    gateway.state.addAll({'statsRangeApiVersion': 2, 'tzOffsetSeconds': 28800});
+    var attempts = 0;
+    gateway.onReadPath = (path) async {
+      attempts++;
+      throw const NasGatewayException('DEVICE_QUERY_TIMEOUT', '设备查询超时');
+    };
+    final controller = MimiVentController(
+        bleManager: _FakeBleManager(),
+        deviceRepository: _FakeRepository(),
+        nasGatewayTransport: gateway);
+    await controller.activateNasMqtt(_binding());
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: StatisticsPage(
+                controller: controller, active: true, appVersion: '0.7.4'))));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('暂时无法获取'), findsOneWidget);
+    final before = attempts;
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(attempts, greaterThan(before));
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
+
   testWidgets('新版今日事件分页沿用范围游标，首批失败可重试并加载后续页', (tester) async {
     final gateway = _FakeNasGateway();
     gateway.state.addAll({'statsRangeApiVersion': 2, 'tzOffsetSeconds': 28800});
@@ -269,6 +296,65 @@ void main() {
     expect(eventPaths.last.queryParameters['beforeId'], '9');
     expect(eventPaths.last.queryParameters['limit'], '8');
     expect(find.text('已显示全部可用事件'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
+
+  testWidgets('自定义日期支持只看这一天、上一步保留选择、取消保留原区间并固定显示已选范围', (tester) async {
+    final gateway = _FakeNasGateway();
+    gateway.state.addAll({'statsRangeApiVersion': 2, 'tzOffsetSeconds': 28800});
+    gateway.onReadPath = (path) async {
+      final uri = Uri.parse(path);
+      if (uri.path == '/api/stats/range') {
+        return {
+          'apiVersion': 2,
+          'from': int.parse(uri.queryParameters['from']!),
+          'to': int.parse(uri.queryParameters['to']!),
+          'dayCount': 1,
+          'bucketHours': 1,
+          'summary': <String, dynamic>{},
+          'buckets': [],
+          'coverage': <String, dynamic>{},
+          'deviceId': 'dataset',
+          'dataEpoch': 'epoch'
+        };
+      }
+      return {'events': [], 'total': 0, 'hasMore': false};
+    };
+    final controller = MimiVentController(
+        bleManager: _FakeBleManager(),
+        deviceRepository: _FakeRepository(),
+        nasGatewayTransport: gateway);
+    await controller.activateNasMqtt(_binding());
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: StatisticsPage(
+                controller: controller, active: true, appVersion: '0.7.4'))));
+    await tester.pumpAndSettle();
+
+    // 进入范围选择：第二步上一步返回第一步，取消不改变当前选中的“今天”。
+    await tester.tap(find.text('更多时间'));
+    await tester.pumpAndSettle();
+    expect(find.text('选择开始日期'), findsOneWidget);
+    expect(find.text('只看这一天'), findsOneWidget);
+    await tester.tap(find.text('选结束日'));
+    await tester.pumpAndSettle();
+    expect(find.text('选择结束日期'), findsOneWidget);
+    expect(find.textContaining('已选开始：'), findsOneWidget);
+    await tester.tap(find.text('上一步'));
+    await tester.pumpAndSettle();
+    expect(find.text('选择开始日期'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('当前查看：'), findsNothing);
+
+    // 重新进入并直接点“只看这一天”，固定栏显示单日范围。
+    await tester.tap(find.text('更多时间'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('只看这一天'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('（单日）'), findsOneWidget);
+
     await tester.pumpWidget(const SizedBox.shrink());
     controller.dispose();
   });
@@ -510,19 +596,24 @@ void main() {
     });
   }
 
-  testWidgets('网关连接标识在状态不可用时不显示可控，恢复后重新显示', (tester) async {
+  testWidgets('网关连接标识在状态不可用时不显示可控，恢复后重新显示，离线时显示离线查看', (tester) async {
     final connection = DeviceConnectionManager()..update(nasMqtt: true);
     addTearDown(connection.dispose);
-    Widget badge(bool stale) => MaterialApp(
+    Widget badge(bool stale, {bool offline = false}) => MaterialApp(
         home: Scaffold(
             body: ConnectionStatusBadge(
-                connection: connection, nasStateStale: stale)));
+                connection: connection,
+                nasStateStale: stale,
+                offline: offline)));
     await tester.pumpWidget(badge(true));
     expect(find.text('网关暂不可控'), findsOneWidget);
-    expect(find.text('MQTT 网关控制'), findsNothing);
+    expect(find.text('MQTT · 在线'), findsNothing);
     await tester.pumpWidget(badge(false));
     expect(find.text('网关暂不可控'), findsNothing);
-    expect(find.text('MQTT 网关控制'), findsOneWidget);
+    expect(find.text('MQTT · 在线'), findsOneWidget);
+    await tester.pumpWidget(badge(false, offline: true));
+    expect(find.text('离线查看'), findsOneWidget);
+    expect(find.text('MQTT · 在线'), findsNothing);
   });
 
   for (final result in [

@@ -256,6 +256,8 @@ extension _DashboardActionSection on _DashboardPageState {
                 ),
               ]),
             ),
+            const Text('完成后仅修改草稿，点击保存才会写入设备',
+                style: TextStyle(color: MimiVentColors.muted, fontSize: 12)),
             Expanded(
               child: CupertinoPicker(
                 scrollController:
@@ -307,10 +309,10 @@ extension _DashboardActionSection on _DashboardPageState {
   Future<void> _resetSettings() async {
     if (!await _requireDeviceConnection() || !mounted) return;
     final accepted = await _confirm(
-      title: '重置当前环境配置？',
+      title: '恢复当前环境的默认时序？',
       message: '所有时序和活动确认条件将恢复到固件默认值并保存到设备。',
-      detail: '另一环境的时序不会改变。',
-      confirm: '重置配置',
+      detail: '不影响另一环境的时序，也不会清除统计记录。',
+      confirm: '恢复默认时序',
     );
     if (!accepted) return;
     try {

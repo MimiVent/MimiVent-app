@@ -2840,6 +2840,13 @@ class MimiVentController extends ChangeNotifier {
     await preferences.setString(_profileKey, profile.wireValue);
   }
 
+  void discardSettingsDraft() {
+    final saved = settings;
+    if (busy || saved == null || !hasUnsavedSettings) return;
+    _settingsDraft = SettingsDraft(saved: saved, value: saved);
+    notifyListeners();
+  }
+
   Future<void> updateSetting(String key, int value) async {
     if (_offlineViewing || !connected) return;
     final current = _settingsDraft;

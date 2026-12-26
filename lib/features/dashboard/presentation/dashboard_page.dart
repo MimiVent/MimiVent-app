@@ -62,6 +62,8 @@ class DashboardPage extends StatefulWidget {
     this.connection,
     this.channelSwitchNotice,
     this.onConnectBluetooth,
+    this.onConnectForWifi,
+    this.onScanConnected,
     this.onBluetoothConnectCancelled,
     this.onBluetoothConnected,
     this.onSwitchToNasMqtt,
@@ -76,6 +78,8 @@ class DashboardPage extends StatefulWidget {
   final DeviceConnectionManager? connection;
   final ValueListenable<(int, String)?>? channelSwitchNotice;
   final Future<void> Function()? onConnectBluetooth;
+  final VoidCallback? onConnectForWifi;
+  final VoidCallback? onScanConnected;
   final VoidCallback? onBluetoothConnectCancelled;
   final Future<void> Function()? onBluetoothConnected;
   final Future<void> Function()? onSwitchToNasMqtt;
@@ -105,6 +109,7 @@ class _DashboardPageState extends State<DashboardPage> {
       c.settings != null;
   int _selectedTab = 0;
   void _showStatistics() => setState(() => _selectedTab = 2);
+  String _lastStatsRange = "今天";
   int get _activeTab => _selectedTab < 3 ? _selectedTab : 0;
   double _headerCollapse = 0;
   bool _scanSheetOpen = false;
@@ -348,7 +353,6 @@ class _DashboardPageState extends State<DashboardPage> {
       );
 
   Widget _topBar(double collapse) {
-    final online = c.connected;
     final isRunning =
         !_nasUnavailable && !c.offlineViewing && (c.status?.fan ?? false);
     final gatewayLabel = _nasUnavailable ? '网关暂不可控' : '网关控制';
@@ -404,13 +408,17 @@ class _DashboardPageState extends State<DashboardPage> {
             child: ConnectionStatusBadge(
               connection: widget.connection!,
               nasStateStale: _nasUnavailable,
+              offline: c.offlineViewing,
+              target: c.status?.transportTarget,
               onTap: () => showDialog<void>(
                 context: context,
                 builder: (context) => AlertDialog(
                   title: const Text('连接状态'),
-                  content: Text(_nasUnavailable
-                      ? '网关已连接，但设备状态未更新，暂时无法控制。请等待设备上报或切换蓝牙。'
-                      : widget.connection!.detail),
+                  content: Text(c.offlineViewing
+                      ? '当前处于离线查看模式，仅显示本机已缓存的统计数据，无法控制设备。'
+                      : _nasUnavailable
+                          ? '网关已连接，但设备状态未更新，暂时无法控制。请等待设备上报或切换蓝牙。'
+                          : widget.connection!.detail),
                   actions: [
                     TextButton(
                         onPressed: () => Navigator.pop(context),
@@ -444,9 +452,13 @@ class _DashboardPageState extends State<DashboardPage> {
               case _TopBarMenuAction.connectDevice:
                 _leaveOfflineAndConnect();
               case _TopBarMenuAction.connectBluetooth:
-                widget.onConnectBluetooth?.call();
+                if (c.offlineViewing) {
+                  _leaveOfflineAndConnect();
+                } else {
+                  widget.onConnectBluetooth?.call();
+                }
               case _TopBarMenuAction.switchToNasMqtt:
-                widget.onSwitchToNasMqtt?.call();
+                _resumeOnlineFromOffline();
               case _TopBarMenuAction.offline:
                 _enterOfflineViewing();
               case _TopBarMenuAction.closeApp:
@@ -455,15 +467,16 @@ class _DashboardPageState extends State<DashboardPage> {
           },
           itemBuilder: (context) => [
             if (widget.onSwitchToNasMqtt != null &&
-                (widget.connection?.channel == DeviceChannel.ble ||
+                (c.offlineViewing ||
+                    widget.connection?.channel == DeviceChannel.ble ||
                     !c.nasMqttActive))
-              const PopupMenuItem(
+              PopupMenuItem(
                 value: _TopBarMenuAction.switchToNasMqtt,
                 child: Row(children: [
-                  Icon(Icons.cloud_sync_outlined,
+                  const Icon(Icons.cloud_sync_outlined,
                       color: MimiVentColors.mint, size: 19),
-                  SizedBox(width: 11),
-                  Text('切换回 MQTT 网关控制'),
+                  const SizedBox(width: 11),
+                  Text(c.offlineViewing ? '恢复在线控制' : '切换回 MQTT 网关控制'),
                 ]),
               ),
             if (c.nasMqttActive && widget.onConnectBluetooth != null)
@@ -476,7 +489,7 @@ class _DashboardPageState extends State<DashboardPage> {
                   Text('连接蓝牙（备用）'),
                 ]),
               ),
-            if (c.offlineViewing)
+            if (c.offlineViewing && !c.nasMqttActive)
               const PopupMenuItem(
                 value: _TopBarMenuAction.connectDevice,
                 child: Row(children: [
@@ -486,7 +499,7 @@ class _DashboardPageState extends State<DashboardPage> {
                   Text('连接设备'),
                 ]),
               )
-            else
+            else if (!c.offlineViewing)
               const PopupMenuItem(
                 value: _TopBarMenuAction.offline,
                 child: Row(children: [
@@ -520,7 +533,16 @@ class _DashboardPageState extends State<DashboardPage> {
               child: Row(children: [
                 Icon(Icons.lan_outlined, color: MimiVentColors.mint, size: 19),
                 SizedBox(width: 11),
-                Text('设备网络与网关控制'),
+                Flexible(
+                    child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                      Text('设备管理'),
+                      Text('网络、共享与恢复',
+                          style: TextStyle(
+                              fontSize: 11, color: MimiVentColors.muted))
+                    ])),
               ]),
             ),
             if (c.connected &&
@@ -567,35 +589,8 @@ class _DashboardPageState extends State<DashboardPage> {
               color: MimiVentColors.surfaceRaised.withOpacity(.9),
               borderRadius: BorderRadius.circular(14 - 2 * collapse),
             ),
-            child: Stack(
-              clipBehavior: Clip.none,
-              alignment: Alignment.center,
-              children: [
-                Icon(Icons.more_horiz_rounded,
-                    size: 23 - 4 * collapse, color: Colors.white),
-                Positioned(
-                  right: 8,
-                  bottom: 8,
-                  child: Container(
-                    width: 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      color: c.offlineViewing
-                          ? MimiVentColors.muted
-                          : online
-                              ? MimiVentColors.mint
-                              : c.ble.isScanning ||
-                                      c.ble.connectionStatus ==
-                                          BleConnectionStatus.connecting
-                                  ? MimiVentColors.amber
-                                  : MimiVentColors.red,
-                      shape: BoxShape.circle,
-                      border: Border.all(color: const Color(0xFF1A2D28)),
-                    ),
-                  ),
-                ),
-              ],
-            ),
+            child: Icon(Icons.more_horiz_rounded,
+                size: 23 - 4 * collapse, color: Colors.white),
           ),
         ),
       ]),

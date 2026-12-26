@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../data/mimivent_controller.dart';
 import 'package:flutter/material.dart';
 import 'member_invitation.dart';
 import '../control/device_status_presenter.dart';
@@ -23,15 +24,19 @@ class WifiBindingAndNasPage extends StatefulWidget {
   const WifiBindingAndNasPage(
       {required this.ble,
       this.onOpenWifiProvisioning,
+      this.onConnectForWifi,
       this.initialBinding,
+      this.liveController,
       this.scanOnOpen = false,
       this.onSwitchToNasMqtt,
       super.key});
   final MimiVentBleManager ble;
   final VoidCallback? onOpenWifiProvisioning;
+  final VoidCallback? onConnectForWifi;
 
   /// 从 MQTT 通道进入时已知的有效绑定；蓝牙未连接也能选中正确记录。
   final WifiBinding? initialBinding;
+  final MimiVentController? liveController;
   final bool scanOnOpen;
 
   /// 加入已有服务成功后，直接请求首页完成 MQTT 通道切换。
@@ -297,6 +302,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
         _gatewayAccessRejected = true;
         _gatewayAccessMessage = '此手机的网关授权已清除或失效，请先重新加入/绑定';
       } else {
+        _gatewayAccessValid = false;
         _gatewayAccessMessage = '未取得当前设备的实时状态，请检查网关和设备连接';
       }
     });
@@ -319,6 +325,37 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
     widget.ble.removeListener(_bleChanged);
     controller.dispose();
     super.dispose();
+  }
+
+  Future<void> _changeWifi() async {
+    if (widget.ble.isConnected) {
+      widget.onOpenWifiProvisioning?.call();
+      return;
+    }
+    final route = ModalRoute.of(context);
+    if (widget.onConnectForWifi == null || route == null) {
+      TopToast.show(context, '请先回到首页连接设备蓝牙');
+      return;
+    }
+    final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+                title: const Text('更换 Wi-Fi 需要蓝牙'),
+                content:
+                    const Text('请靠近要配网的设备。蓝牙连接成功后将打开 Wi-Fi 设置，取消不会更改当前配置。'),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      child: const Text('取消')),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      child: const Text('连接蓝牙并继续')),
+                ]));
+    if (!mounted || proceed != true || !route.isCurrent) return;
+    final connect = widget.onConnectForWifi!;
+    Navigator.pop(context, false);
+    await route.completed;
+    connect();
   }
 
   Future<bool> confirm(String title, String text,
@@ -366,7 +403,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
     final target = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title: const Text('管理已授权手机'),
+        title: const Text('已授权手机'),
         content: SizedBox(
           width: double.maxFinite,
           height: dialogHeight,
@@ -381,10 +418,10 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                     final revoked = client['revoked'] == true;
                     return AppListTile(
                       contentPadding: EdgeInsets.zero,
-                      title: Text(clientName(client)),
+                      title: Text(isCurrent ? '这部手机' : clientName(client)),
                       subtitle: Text([
                         if (isCurrent)
-                          '这部手机'
+                          clientName(client)
                         else if (revoked)
                           '已撤销'
                         else
@@ -581,8 +618,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                 maxLength: 64,
                 decoration: const InputDecoration(
                   labelText: '证书 SHA-256 指纹',
-                  helperText:
-                      '在 NAS 上执行：openssl x509 -in tls/cert.pem -outform der | sha256sum',
+                  helperText: '见下方配置说明中的高级参数',
                 ),
                 autocorrect: false,
                 textCapitalization: TextCapitalization.none,
@@ -1244,20 +1280,32 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                       },
               ),
             ),
-          GatewayOverview(
-            device: b?.deviceId.substring(0, 8),
-            channel: deviceGateway,
-            active: b?.state == 'active',
-            busy: c.busy,
-            checking: _gatewayAccessChecking,
-            rejected: accessMatches && _gatewayAccessRejected,
-            accessMessage: accessMatches ? _gatewayAccessMessage : null,
-            pendingSetup: _pendingNasSetupConfig != null,
-            onScan: importNasSetupQr,
-            onJoin: joinWithCode,
-            onRetry: applyPendingNasMqttConfig,
-            onVerify: canVerifyGateway ? () => _verifyNasState(b) : null,
-          ),
+          ListenableBuilder(
+              listenable: widget.liveController ?? c,
+              builder: (context, _) {
+                final live = widget.liveController;
+                final sameDevice = live != null &&
+                    live.nasMqttActive &&
+                    b != null &&
+                    live.activeBinding?.deviceId == b.deviceId &&
+                    live.activeBinding?.tokenId == b.tokenId;
+                return GatewayOverview(
+                  online: sameDevice ? !live.nasStateStale : null,
+                  verified: gatewayAuthorized,
+                  device: b?.deviceId.substring(0, 8),
+                  channel: deviceGateway,
+                  active: b?.state == 'active',
+                  busy: c.busy,
+                  checking: _gatewayAccessChecking,
+                  rejected: accessMatches && _gatewayAccessRejected,
+                  accessMessage: accessMatches ? _gatewayAccessMessage : null,
+                  pendingSetup: _pendingNasSetupConfig != null,
+                  onScan: importNasSetupQr,
+                  onJoin: joinWithCode,
+                  onRetry: applyPendingNasMqttConfig,
+                  onVerify: canVerifyGateway ? () => _verifyNasState(b) : null,
+                );
+              }),
           const SizedBox(height: 12),
           if (s != null && s['deviceId'] == b?.deviceId && b != null)
             Card(
@@ -1331,10 +1379,10 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
               key: const PageStorageKey('gateway-members'),
               leading: const Icon(Icons.group_outlined),
               title: const Text('家庭成员'),
-              subtitle: const Text('邀请家人、管理已授权手机'),
+              subtitle: const Text('邀请其他手机、加入或管理授权'),
               children: [
                 AppListTile(
-                    title: const Text('邀请家庭成员'),
+                    title: const Text('邀请其他手机'),
                     subtitle: Text(!gatewayConfigured
                         ? '请先设置手机端网关'
                         : accessMatches && _gatewayAccessRejected
@@ -1342,10 +1390,10 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                             : '生成一次性二维码或复制加入码'),
                     onTap: canGenerateJoinCode ? () => showJoinCode(b) : null),
                 AppListTile(
-                    title: const Text('使用成员邀请加入'),
+                    title: const Text('我有加入码'),
                     onTap: c.busy ? null : joinWithCode),
                 AppListTile(
-                    title: const Text('管理已授权手机'),
+                    title: const Text('已授权手机'),
                     subtitle:
                         Text(gatewayAuthorized ? '查看成员或撤销访问权限' : '请先验证手机授权'),
                     onTap: c.busy || _managingApps || !gatewayAuthorized
@@ -1357,7 +1405,9 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
             channel: deviceGateway,
             address: gatewayConfigured ? (gateway?['url']) : null,
             enabled: gatewayEnabled,
-            onWifi: c.busy ? null : widget.onOpenWifiProvisioning,
+            onWifi: c.busy || widget.onOpenWifiProvisioning == null
+                ? null
+                : _changeWifi,
             onScan: c.busy ? null : importNasSetupQr,
             onBind: c.busy || !widget.ble.isConnected || !gatewayConfigured
                 ? null
@@ -1373,6 +1423,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
             subtitle: const Text('恢复绑定、移除记录或重置授权'),
             childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
             children: [
+              const Text('这部手机'),
               if (b != null)
                 AppListTile(
                   contentPadding: EdgeInsets.zero,
@@ -1401,6 +1452,23 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                 ),
               AppListTile(
                 contentPadding: EdgeInsets.zero,
+                title: const Text('重置本机 WiFi 凭据'),
+                subtitle: const Text('仅用于安全存储损坏后的恢复；需重新绑定'),
+                onTap: c.busy
+                    ? null
+                    : () async {
+                        if (await confirm('重置本机 WiFi 凭据',
+                                '删除本机保存的 WiFi 凭据和加密密钥。设备端授权不会删除。') &&
+                            mounted) {
+                          await c.resetLocalRecords();
+                        }
+                      },
+              ),
+              const Divider(height: 32),
+              Text('影响所有手机',
+                  style: TextStyle(color: Theme.of(context).colorScheme.error)),
+              AppListTile(
+                contentPadding: EdgeInsets.zero,
                 title: const Text('重置设备服务授权'),
                 subtitle: const Text('需要连接蓝牙，重置后所有手机都要重新加入'),
                 textColor: Theme.of(context).colorScheme.error,
@@ -1411,20 +1479,6 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                                 '重置设备服务授权', '将清除设备和网关的授权信息，所有手机都要重新加入。确定重置？') &&
                             mounted) {
                           await c.resetDeviceServiceAuthorization();
-                        }
-                      },
-              ),
-              AppListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('重置本机 WiFi 凭据'),
-                subtitle: const Text('仅用于安全存储损坏后的恢复；需重新绑定'),
-                onTap: c.busy
-                    ? null
-                    : () async {
-                        if (await confirm('重置本机 WiFi 凭据',
-                                '删除本机保存的 WiFi 凭据和加密密钥。设备端授权不会删除。') &&
-                            mounted) {
-                          await c.resetLocalRecords();
                         }
                       },
               ),

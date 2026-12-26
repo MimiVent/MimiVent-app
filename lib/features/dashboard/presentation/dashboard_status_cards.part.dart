@@ -7,7 +7,6 @@ extension _DashboardStatusCards on _DashboardPageState {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _sectionHeader('时间设置', '当前环境 · ${status.activeProfile.label}'),
         const SizedBox(height: 12),
         Container(
           padding: const EdgeInsets.all(4),
@@ -213,7 +212,7 @@ extension _DashboardStatusCards on _DashboardPageState {
           border: Border.all(color: Colors.white.withOpacity(.05))),
       child: Column(children: [
         Row(children: [
-          const Text('当前运行配置',
+          const Text('设备已生效',
               style: TextStyle(fontSize: 10, color: MimiVentColors.muted)),
           const Spacer(),
           _tagShell(
@@ -287,6 +286,11 @@ extension _DashboardStatusCards on _DashboardPageState {
               _miniConfig('临时排风', status.manualExhaustMs),
               _miniConfig('临时暂停', status.pauseMs),
               _miniConfig('启动冷静期', status.startupCooldownMs),
+              if (c.settings?.supportsActivityValidation == true) ...[
+                _miniConfig('持续活动', c.settings!.activityMinDurationMs),
+                _miniConfig('30 秒内触发', 0,
+                    value: '${c.settings!.activityMinTriggers} 次'),
+              ],
             ];
             return Column(
               children: [
@@ -313,7 +317,7 @@ extension _DashboardStatusCards on _DashboardPageState {
     );
   }
 
-  Widget _miniConfig(String label, int time) => _tagShell(
+  Widget _miniConfig(String label, int time, {String? value}) => _tagShell(
         RichText(
           maxLines: 1,
           softWrap: false,
@@ -323,7 +327,7 @@ extension _DashboardStatusCards on _DashboardPageState {
             children: [
               TextSpan(text: '$label '),
               TextSpan(
-                text: DurationFormatter.label(time),
+                text: value ?? DurationFormatter.label(time),
                 style: const TextStyle(
                     fontSize: 9,
                     color: Color(0xFFDCE9E3),
@@ -354,28 +358,34 @@ extension _DashboardStatusCards on _DashboardPageState {
   Widget _settingsCard(TimingSettings settings, bool mismatch) {
     final draft = c.draftSettings ?? settings;
     final canEdit = !mismatch && !c.busy;
+    final saved = settings.toJson();
+    final changed =
+        draft.toJson().entries.where((e) => saved[e.key] != e.value).length;
+    Widget group(String label) => Padding(
+        padding: const EdgeInsets.only(top: 10),
+        child: Align(
+            alignment: Alignment.centerLeft,
+            child: Text(label,
+                style: const TextStyle(
+                    color: MimiVentColors.mint,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600))));
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
       child: Column(children: [
-        _settingRow(
-            '启动冷静期', '重启后保持风机关闭', 'startupCooldownMs', draft.startupCooldownMs,
-            allowZero: false, enabled: canEdit),
-        _settingRow(
-            '离开确认时间', '这段时间内没有活动才开始排风', 'leaveConfirmMs', draft.leaveConfirmMs,
-            allowZero: true, enabled: canEdit),
-        _settingRow('自动排风时长', '确认离开后开始计时', 'autoExhaustMs', draft.autoExhaustMs,
-            allowZero: false, enabled: canEdit),
-        _settingRow(
-            '临时排风时长', '到时自动停止排风', 'manualExhaustMs', draft.manualExhaustMs,
-            allowZero: false, enabled: canEdit),
-        _settingRow('临时暂停时长', '到时恢复自动感应', 'pauseMs', draft.pauseMs,
-            allowZero: false, enabled: canEdit),
+        Align(
+            alignment: Alignment.centerLeft,
+            child: Text(
+                '${draft.supportsActivityValidation ? "连续活动 ${DurationFormatter.label(draft.activityMinDurationMs)}，或 30 秒内触发 ${draft.activityMinTriggers} 次，即确认活动。" : ""}'
+                '${draft.leaveConfirmMs == 0 ? "离开后立即排风" : "离开 ${DurationFormatter.label(draft.leaveConfirmMs)} 后排风"} ${DurationFormatter.label(draft.autoExhaustMs)}。',
+                style: const TextStyle(
+                    fontSize: 13, height: 1.5, color: Colors.white70))),
         if (draft.supportsActivityValidation) ...[
           const Padding(
             padding: EdgeInsets.only(top: 4, bottom: 2),
             child: Align(
               alignment: Alignment.centerLeft,
-              child: Text('任一条件满足即确认有效活动',
+              child: Text('活动判断 · 满足任一条件',
                   style: TextStyle(
                       color: MimiVentColors.mint,
                       fontSize: 11,
@@ -413,10 +423,26 @@ extension _DashboardStatusCards on _DashboardPageState {
             ],
           ),
         ],
+        group('自动排风'),
+        _settingRow(
+            '离开确认时间', '这段时间内没有活动才开始排风', 'leaveConfirmMs', draft.leaveConfirmMs,
+            allowZero: true, enabled: canEdit),
+        _settingRow('自动排风时长', '确认离开后开始计时', 'autoExhaustMs', draft.autoExhaustMs,
+            allowZero: false, enabled: canEdit),
+        group('临时控制'),
+        _settingRow(
+            '临时排风时长', '到时自动停止排风', 'manualExhaustMs', draft.manualExhaustMs,
+            allowZero: false, enabled: canEdit),
+        _settingRow('临时暂停时长', '到时恢复自动感应', 'pauseMs', draft.pauseMs,
+            allowZero: false, enabled: canEdit),
+        group('启动保护'),
+        _settingRow(
+            '启动冷静期', '重启后保持风机关闭', 'startupCooldownMs', draft.startupCooldownMs,
+            allowZero: false, enabled: canEdit),
         const Divider(height: 15, color: Color(0x223E514A)),
         LayoutBuilder(builder: (context, constraints) {
           final status = Text(
-            c.hasUnsavedSettings ? '修改还没保存' : '已同步',
+            changed > 0 ? '有 $changed 项未保存 · 保存后写入设备' : '设备已生效',
             style: TextStyle(
               color: c.hasUnsavedSettings
                   ? MimiVentColors.amber
@@ -428,9 +454,14 @@ extension _DashboardStatusCards on _DashboardPageState {
               alignment: WrapAlignment.end,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                TextButton(
-                    onPressed: canEdit && !c.busy ? _resetSettings : null,
-                    child: const Text('重置')),
+                if (c.hasUnsavedSettings)
+                  TextButton(
+                      onPressed: canEdit ? c.discardSettingsDraft : null,
+                      child: const Text('撤销修改'))
+                else
+                  TextButton(
+                      onPressed: canEdit && !c.busy ? _resetSettings : null,
+                      child: const Text('恢复默认时序')),
                 const SizedBox(width: 5),
                 FilledButton.tonalIcon(
                   onPressed: canEdit && c.hasUnsavedSettings && !c.busy
@@ -445,8 +476,9 @@ extension _DashboardStatusCards on _DashboardPageState {
                   label: const Text('保存'),
                 ),
               ]);
-          final stacked =
-              constraints.maxWidth < 380 || AppLayout.usesLargeText(context);
+          final stacked = changed > 0 ||
+              constraints.maxWidth < 380 ||
+              AppLayout.usesLargeText(context);
           if (stacked) {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,

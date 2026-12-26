@@ -168,7 +168,7 @@ extension _DashboardControls on _DashboardPageState {
         '强制排风',
         Icons.science_outlined,
         ready
-            ? '忽略感应 · ${DurationFormatter.label(settings.manualExhaustMs)}'
+            ? '感应到活动也会继续排风 · ${DurationFormatter.label(settings.manualExhaustMs)}'
             : ''
       ),
       (
@@ -180,7 +180,12 @@ extension _DashboardControls on _DashboardPageState {
       ),
     ];
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      for (final item in actions)
+      for (final item in actions) ...[
+        if (item.$1 == ControlOperation.forceExhaust) ...[
+          const Divider(color: Colors.white12),
+          const Text('手动干预',
+              style: TextStyle(fontSize: 12, color: MimiVentColors.muted)),
+        ],
         _modeRow(item.$1, item.$3, item.$4, ready ? item.$5 : '',
             selected: ready && !_nasUnavailable && status.mode == item.$2,
             enabled: !_nasUnavailable &&
@@ -189,6 +194,7 @@ extension _DashboardControls on _DashboardPageState {
                         allowCooldown:
                             item.$1 == ControlOperation.forceExhaust ||
                                 item.$1 == ControlOperation.persistentOff))),
+      ],
     ]);
   }
 
@@ -249,27 +255,10 @@ extension _DashboardControls on _DashboardPageState {
   }
 
   Widget _todaySummary() {
-    final data = c.statisticsFor('today');
-    final updated = c.statisticsCacheUpdatedAtFor('today');
-    final runtime = data?['runtimeSeconds'];
-    final count = data?['activityCount'];
-    final available = !_nasUnavailable &&
-        updated != null &&
-        DateUtils.isSameDay(updated, DateTime.now()) &&
-        !c.statisticsIsCachedFor('today') &&
-        !c.statisticsFailedFor('today') &&
-        data?['timeSynced'] == true &&
-        runtime is int &&
-        runtime >= 0 &&
-        count is int &&
-        count >= 0;
     return AppListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-      title: Text(available ? '今日排风记录' : '查看排风记录'),
-      subtitle: available
-          ? Text(
-              '截至 ${updated.hour.toString().padLeft(2, '0')}:${updated.minute.toString().padLeft(2, '0')}   活动 $count 次 · 排风 ${DurationFormatter.label(runtime * 1000)}')
-          : null,
+      title: const Text('继续查看统计'),
+      subtitle: Text(_lastStatsRange),
       trailing: const Icon(Icons.chevron_right),
       onTap: _showStatistics,
     );

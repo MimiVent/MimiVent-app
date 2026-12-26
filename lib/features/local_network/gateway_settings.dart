@@ -34,10 +34,11 @@ class GatewaySettings extends StatelessWidget {
             title: const Text('导入网关配置码'),
             subtitle: const Text('扫描二维码或选择图片'),
             onTap: onScan),
+        AppListTile(title: const Text('如何获取配置码和连接参数？'), onTap: onHelp),
         if (onWifi != null)
           AppListTile(
-              title: const Text('更换设备 WiFi'),
-              subtitle: const Text('选择 2.4 GHz 网络'),
+              title: const Text('更换设备 Wi-Fi'),
+              subtitle: const Text('需在设备附近连接蓝牙，选择 2.4 GHz 网络'),
               onTap: onWifi),
         AppListTile(
             title: const Text('手机端网关'),
@@ -60,13 +61,13 @@ class GatewaySettings extends StatelessWidget {
             title: const Text('高级设置'),
             children: [
               AppListTile(
-                  title: Text(channel.action),
+                  title: Text(channel == DeviceGatewayState.disconnected
+                      ? '配置设备 MQTT（需蓝牙）'
+                      : channel.action),
                   subtitle: Text(channel == DeviceGatewayState.disconnected
                       ? '请先在首页连接设备蓝牙。'
                       : '手动填写设备的 MQTT 地址和账号。'),
                   onTap: onBroker),
-              AppListTile(
-                  title: const Text('如何获取配置码和连接参数？'), onTap: onHelp),
             ]),
       ],
     );

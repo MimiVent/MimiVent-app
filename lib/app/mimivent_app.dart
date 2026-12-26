@@ -350,6 +350,7 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
             _nasMqttControllerActive = true;
           });
           _syncBlePreScan(immediate: true);
+          _wifiAfterConnect = false;
           _manualBle = false;
           _stopNasRetry();
           connection.update(nasMqtt: true, connecting: false, preferBle: false);
@@ -448,7 +449,9 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
         builder: (_) => WifiBindingAndNasPage(
           ble: controller.ble,
           initialBinding: controller.activeBinding,
+          liveController: controller,
           onSwitchToNasMqtt: _switchToNasMqtt,
+          onConnectForWifi: _connectForWifi,
           onOpenWifiProvisioning: () {
             final currentNavigator = _navigatorKey.currentState;
             if (currentNavigator == null) return;
@@ -489,7 +492,7 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
               if (offerSetup)
                 FilledButton(
                   onPressed: () => Navigator.pop(dialogContext, true),
-                  child: const Text('去设备网络与网关控制'),
+                  child: const Text('去设备管理'),
                 )
               else
                 FilledButton(
@@ -615,6 +618,7 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
           );
           return;
         }
+        _wifiAfterConnect = false;
         _manualBle = false;
         _bluetoothSwitchCompleted = false;
         _stopNasRetry();
@@ -646,6 +650,31 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
       _switchingToNasMqtt = false;
       _setGlobalLoading(false);
     }
+  }
+
+  bool _wifiAfterConnect = false;
+
+  Future<void> _connectForWifi() async {
+    if (!mounted || _wifiAfterConnect) return;
+    _wifiAfterConnect = true;
+    await _connectBluetooth();
+    if (mounted && controller.bluetoothControlReady) _resumeWifi();
+  }
+
+  void _resumeWifi() {
+    if (!_wifiAfterConnect || !mounted || !controller.bluetoothControlReady) {
+      return;
+    }
+    final nav = _navigatorKey.currentState;
+    // 手动选择时等待扫描面板关闭，避免 pop 错误路由。
+    if (nav == null || nav.canPop()) return;
+    _wifiAfterConnect = false;
+    unawaited(nav
+        .push<bool>(MaterialPageRoute(
+            builder: (_) => WifiProvisioningPage(ble: controller.ble)))
+        .then((switchChannel) async {
+      if (mounted && switchChannel == true) await _switchToNasMqtt();
+    }));
   }
 
   Future<void> _connectBluetooth() async {
@@ -718,6 +747,7 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
 
   void _cancelBluetoothSwitch() {
     if (!_manualBle || controller.bluetoothControlReady) return;
+    _wifiAfterConnect = false;
     _manualBle = false;
     _bluetoothSwitchCompleted = false;
     if (controller.nasMqttActive) {
@@ -841,6 +871,8 @@ class _MimiVentAppState extends State<MimiVentApp> with WidgetsBindingObserver {
           connection: connection,
           channelSwitchNotice: _channelSwitchNotice,
           onConnectBluetooth: _connectBluetooth,
+          onConnectForWifi: _connectForWifi,
+          onScanConnected: _resumeWifi,
           onBluetoothConnectCancelled: _cancelBluetoothSwitch,
           onBluetoothConnected: _finishBluetoothSwitch,
           onSwitchToNasMqtt: _switchToNasMqtt,

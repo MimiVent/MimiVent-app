@@ -35,8 +35,10 @@ class StatisticsPage extends StatefulWidget {
       {required this.controller,
       required this.active,
       required this.appVersion,
+      this.onRangeChanged,
       super.key});
 
+  final ValueChanged<String>? onRangeChanged;
   final MimiVentController controller;
   final bool active;
   final String appVersion;
@@ -76,9 +78,9 @@ class _StatisticsPageState extends State<StatisticsPage> {
   Object? _rangeError;
   Timer? _retryTimer;
   bool _loadingMoreEvents = false;
+  _ChartPoint? _queuedInterval;
   Object? _eventLoadError;
   bool _loadingSelectedIntervalEvents = false;
-  bool _selectedIntervalEventsIncomplete = false;
   int _selectedIntervalGeneration = 0;
   bool _refreshEnabled = false;
   Map<String, dynamic>? _yesterdayData;
@@ -86,6 +88,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
   String? _comparisonDeviceId;
   bool _yesterdayRequested = false;
   int _supplementaryLoadGeneration = 0;
+  final ScrollController _scrollController = ScrollController();
 
   @override
   void initState() {
@@ -183,8 +186,8 @@ class _StatisticsPageState extends State<StatisticsPage> {
     TopToast.show(context, '当前固件不支持按日期查询，请先升级固件');
   }
 
-  /// 两步选择：先起始日，再结束日（默认等于起始日），范围限定最近 30 天。
-  /// 第二步左上角可以回到上一步重新选起始日；任一步取消都直接退出。
+  /// 两步选择或单日直达：第一步支持“只看这一天”或继续选结束日；
+  /// 第二步展示已选开始日期，左上角可返回上一步并保留选择；任一步取消不改变原区间。
   Future<void> _pickCustomRange() async {
     final tz = widget.controller.deviceTimezoneOffsetSeconds;
     if (tz == null || !widget.controller.supportsStatisticsRange) {
@@ -198,21 +201,27 @@ class _StatisticsPageState extends State<StatisticsPage> {
     DateTime? start;
     DateTime? end;
     while (end == null) {
-      start = await _showDateWheel(
+      final firstPick = await _showDateWheel(
         title: '选择开始日期',
         subtitle: '可查最近 30 天；最近 10 天有事件明细',
         leftLabel: '取消',
-        rightLabel: '下一步',
+        rightLabel: '选结束日',
+        singleDayLabel: '只看这一天',
         initial: start ?? today,
         first: earliest,
         last: today,
       );
-      if (start == null || !mounted) return;
-      // 第二步默认沿用起始日：只看一天时两次确认即可，
-      // 不会因为默认今日而把单日悄悄变成两天。
-      final picked = await _showDateWheel(
+      if (firstPick == null || !mounted) return;
+      start = firstPick.date;
+      if (firstPick.singleDay) {
+        end = start;
+        break;
+      }
+      // 第二步展示已选开始日期，默认结束日与开始日期相同。
+      final secondPick = await _showDateWheel(
         title: '选择结束日期',
-        subtitle: '默认与开始日期相同，即只看单日',
+        subtitle:
+            '已选开始：${start.year}/${start.month}/${start.day} · 最晚可选今天',
         leftLabel: '上一步',
         rightLabel: '确定',
         initial: start,
@@ -220,8 +229,8 @@ class _StatisticsPageState extends State<StatisticsPage> {
         last: today,
       );
       if (!mounted) return;
-      // 上一步返回 null：保留已选起始日，重新走第一步。
-      if (picked != null) end = picked;
+      // 上一步返回 null：保留已选起始日，回到第一步。
+      if (secondPick != null) end = secondPick.date;
     }
 
     final query = start!.isAtSameMomentAs(end)
@@ -233,23 +242,27 @@ class _StatisticsPageState extends State<StatisticsPage> {
       _range = _StatisticsRange.custom;
       _selectedChartIndex = null;
       _selectedIntervalGeneration++;
-      _selectedIntervalEventsIncomplete = false;
     });
+    if (_scrollController.hasClients) _scrollController.jumpTo(0);
+    String label(DateTime day) => '${day.month}/${day.day}';
+    widget.onRangeChanged?.call(
+        query.singleDay ? label(start) : '${label(start)} – ${label(end)}');
     await _loadStatistics();
   }
 
-  /// 滚轮式日期选择：顶部左侧次要操作、右侧主操作，中间标题与说明。
-  Future<DateTime?> _showDateWheel({
+  /// 滚轮式日期选择：顶部左侧次要操作、右侧主操作，底部可选“只看这一天”。
+  Future<({DateTime date, bool singleDay})?> _showDateWheel({
     required String title,
     required String subtitle,
     required String leftLabel,
     required String rightLabel,
+    String? singleDayLabel,
     required DateTime initial,
     required DateTime first,
     required DateTime last,
   }) {
     var value = initial;
-    return showModalBottomSheet<DateTime>(
+    return showModalBottomSheet<({DateTime date, bool singleDay})>(
       context: context,
       isScrollControlled: true,
       backgroundColor: const Color(0xFF12211E),
@@ -258,7 +271,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
       builder: (sheetContext) {
         final screenHeight = MediaQuery.sizeOf(sheetContext).height;
         // 横屏时屏幕高度通常不足 450 logical px；缩短滚轮，给标题和操作按钮留空间。
-        final wheelHeight = (screenHeight * .35).clamp(120.0, 200.0);
+        final wheelHeight = (screenHeight * .32).clamp(112.0, 190.0);
         return SafeArea(
           top: false,
           child: Padding(
@@ -270,7 +283,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     SizedBox(
-                      width: 76,
+                      width: 84,
                       child: TextButton(
                         onPressed: () => Navigator.pop(sheetContext),
                         child: Text(leftLabel,
@@ -298,9 +311,10 @@ class _StatisticsPageState extends State<StatisticsPage> {
                       ),
                     ),
                     SizedBox(
-                      width: 76,
+                      width: 84,
                       child: TextButton(
-                        onPressed: () => Navigator.pop(sheetContext, value),
+                        onPressed: () => Navigator.pop(
+                            sheetContext, (date: value, singleDay: false)),
                         child: Text(rightLabel,
                             style: const TextStyle(
                                 color: MimiVentColors.mint,
@@ -320,6 +334,18 @@ class _StatisticsPageState extends State<StatisticsPage> {
                     onChanged: (picked) => value = picked,
                   ),
                 ),
+                if (singleDayLabel != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 8, 18, 0),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.tonal(
+                        onPressed: () => Navigator.pop(
+                            sheetContext, (date: value, singleDay: true)),
+                        child: Text(singleDayLabel),
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -334,6 +360,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
     final supplementaryGeneration = ++_supplementaryLoadGeneration;
     _eventLoadError = null;
     _loadingMoreEvents = false;
+    _queuedInterval = null;
     final query = _rangeQuery();
     if (query != null) {
       final loadedAt = _rangeLoadedAt[query.cacheKey];
@@ -525,8 +552,9 @@ class _StatisticsPageState extends State<StatisticsPage> {
         : widget.controller.statisticsRangeFor(query)?['eventsHasMore'] == true;
   }
 
-  Future<void> _loadMoreEvents({bool initial = false}) async {
-    if (_loadingSelectedIntervalEvents ||
+  Future<void> _loadMoreEvents(
+      {bool initial = false, bool forSelection = false}) async {
+    if ((_loadingSelectedIntervalEvents && !forSelection) ||
         _loadingMoreEvents ||
         !_canSynchronize) return;
     final selectedRange = _range;
@@ -563,6 +591,14 @@ class _StatisticsPageState extends State<StatisticsPage> {
     } finally {
       if (mounted && generation == _supplementaryLoadGeneration) {
         setState(() => _loadingMoreEvents = false);
+        final queued = _queuedInterval;
+        _queuedInterval = null;
+        if (queued != null &&
+            _eventLoadError == null &&
+            _selectedChartIndex != null) {
+          unawaited(
+              _loadSelectedIntervalEvents(queued, _selectedIntervalGeneration));
+        }
       }
     }
   }
@@ -576,7 +612,6 @@ class _StatisticsPageState extends State<StatisticsPage> {
     setState(() {
       _selectedChartIndex = null;
       _loadingSelectedIntervalEvents = false;
-      _selectedIntervalEventsIncomplete = false;
     });
   }
 
@@ -586,73 +621,55 @@ class _StatisticsPageState extends State<StatisticsPage> {
       return;
     }
     final generation = ++_selectedIntervalGeneration;
+    _loadingSelectedIntervalEvents = false;
     final point = points[index];
     setState(() {
       _selectedChartIndex = index;
-      _selectedIntervalEventsIncomplete = false;
     });
-    if (_range == _StatisticsRange.today ||
-        _range == _StatisticsRange.yesterday) {
-      if (_canSynchronize) {
-        unawaited(_loadSelectedIntervalEvents(point, generation));
-      } else if (widget.controller
-          .statisticsHasMoreEventsFor(_range.wireValue)) {
-        setState(() => _selectedIntervalEventsIncomplete = true);
-      }
-    } else if (widget.controller.statisticsHasMoreEventsFor(_range.wireValue)) {
-      setState(() => _selectedIntervalEventsIncomplete = true);
+    if (_range != _StatisticsRange.custom &&
+        _range != _StatisticsRange.sevenDays) {
+      unawaited(_loadSelectedIntervalEvents(point, generation));
     }
   }
 
+  Map<String, dynamic>? get _eventSnapshot {
+    final query = _rangeQuery();
+    return query == null
+        ? widget.controller.statisticsFor(_range.wireValue)
+        : widget.controller.statisticsRangeFor(query);
+  }
+
+  bool _needsPage(_ChartPoint point) =>
+      intervalNeedsPage(_eventSnapshot, point.startAt);
+
   Future<void> _loadSelectedIntervalEvents(
       _ChartPoint point, int generation) async {
-    final start = point.startAt;
-    if (start == null || !_canSynchronize) return;
+    _queuedInterval = null;
+    if (!_canSynchronize || !_needsPage(point)) return;
     if (_loadingMoreEvents) {
-      if (mounted && generation == _selectedIntervalGeneration) {
-        setState(() => _selectedIntervalEventsIncomplete = true);
-      }
+      _queuedInterval = point;
       return;
     }
-
-    setState(() {
-      _loadingSelectedIntervalEvents = true;
-      _selectedIntervalEventsIncomplete = false;
-    });
-    var covered = false;
+    final rangeGeneration = _supplementaryLoadGeneration;
+    setState(() => _loadingSelectedIntervalEvents = true);
     try {
-      // 统计摘要首屏最多带 32 条事件；继续按设备游标翻页，直到覆盖所选时段。
-      for (var page = 0; page < 20; page++) {
-        if (!mounted || generation != _selectedIntervalGeneration) return;
-        final data = widget.controller.statisticsFor(_range.wireValue);
-        final rawEvents = data?['events'];
-        final List<Map> events = rawEvents is List
-            ? rawEvents.whereType<Map>().toList()
-            : const <Map>[];
-        final intervalStart = start.millisecondsSinceEpoch ~/ 1000;
-        covered = events.any((event) {
-          final value = event['time'];
-          return value is num && value.toInt() <= intervalStart;
-        });
-        if (covered ||
-            !widget.controller.statisticsHasMoreEventsFor(_range.wireValue)) {
-          break;
-        }
-        final countBefore = events.length;
-        await widget.controller.loadMoreStatisticsEvents(_range.wireValue);
-        final updated = widget.controller.statisticsFor(_range.wireValue);
-        final updatedEvents = updated?['events'];
-        final countAfter = updatedEvents is List ? updatedEvents.length : 0;
-        if (countAfter <= countBefore) break;
+      // 复用事件列表的游标与去重保护，不再从旧版摘要判断范围明细是否完整。
+      for (var page = 0; page < 32; page++) {
+        if (!mounted ||
+            generation != _selectedIntervalGeneration ||
+            rangeGeneration != _supplementaryLoadGeneration ||
+            !_canSynchronize ||
+            !_needsPage(point)) break;
+        final before = _eventSnapshot?['eventsNextCursor'];
+        await _loadMoreEvents(forSelection: true);
+        if (!mounted ||
+            generation != _selectedIntervalGeneration ||
+            _eventLoadError != null ||
+            before == _eventSnapshot?['eventsNextCursor']) break;
       }
     } finally {
       if (mounted && generation == _selectedIntervalGeneration) {
-        final remains =
-            widget.controller.statisticsHasMoreEventsFor(_range.wireValue);
-        setState(() {
-          _loadingSelectedIntervalEvents = false;
-          _selectedIntervalEventsIncomplete = remains && !covered;
-        });
+        setState(() => _loadingSelectedIntervalEvents = false);
       }
     }
   }
@@ -667,6 +684,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
   void dispose() {
     _refreshTimer?.cancel();
     _retryTimer?.cancel();
+    _scrollController.dispose();
     widget.controller.removeListener(_onControllerChanged);
     super.dispose();
   }
@@ -748,72 +766,102 @@ class _StatisticsPageState extends State<StatisticsPage> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final width = constraints.maxWidth.clamp(0.0, 860.0);
-            return ListView(
-              key: const PageStorageKey('statistics-page'),
-              primary: false,
-              padding: const EdgeInsets.fromLTRB(18, 8, 18, 20),
+            return Column(
               children: [
                 Center(
                   child: ConstrainedBox(
                     constraints: BoxConstraints(maxWidth: width),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (widget.controller.status != null)
-                          VersionCompatibilityNotice(
-                            appVersion: widget.appVersion,
-                            firmwareVersion: widget.controller.status!.firmware,
-                            minimumAppVersion:
-                                widget.controller.status!.minimumAppVersion,
-                          ),
-                        _syncStatus(snapshot),
-                        const SizedBox(height: 10),
-                        _rangePicker(),
-                        const SizedBox(height: 8),
-                        // MQTT 切回 BLE 时会短暂没有活动连接；范围统计缓存仍有效，
-                        // 不能只因旧版 mode 缓存为空就把页面替换成离线空态。
-                        if (snapshot == null) ...[
-                          if (_readOnly) _offlineEmptyState(),
-                        ] else if (snapshot['timeSynced'] == false)
-                          const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 36),
-                              child: Text('设备时间未校准，暂时无法按日期统计',
-                                  textAlign: TextAlign.center))
-                        else ...[
-                          _summaryCard(view, comparison),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 8, 18, 6),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _syncStatus(snapshot),
                           const SizedBox(height: 8),
-                          _metricRow(view, comparison),
-                          const Padding(
-                              padding: EdgeInsets.only(top: 8, bottom: 16),
-                              child: Text('入厕次数根据排风记录估算。',
-                                  style: TextStyle(
-                                      color: MimiVentColors.muted,
-                                      fontSize: 12))),
-                          _runtimeChart(view),
-                          const SizedBox(height: 10),
-                          // 最近三天都能拉到单日明细，显示事件列表；
-                          // 更早的范围只有日汇总，退化为按日概览。
-                          if (_range == _StatisticsRange.today ||
-                              _range == _StatisticsRange.yesterday ||
-                              _range == _StatisticsRange.dayBeforeYesterday)
-                            _eventList(
-                              view.events,
-                              title: switch (_range) {
-                                _StatisticsRange.today => '今天事件',
-                                _StatisticsRange.yesterday => '昨天事件',
-                                _ => '前天事件',
-                              },
-                              rawCount: view.rawEventCount,
-                              totalCount: view.eventTotal,
-                              hasMore: view.eventsHasMore,
-                              loadingMore: _loadingMoreEvents,
-                              loadError: _eventLoadError,
-                            )
-                          else
-                            _dailyBreakdown(view.days),
+                          _rangePicker(),
+                          if (_range == _StatisticsRange.custom &&
+                              _customQuery != null) ...[
+                            const SizedBox(height: 6),
+                            _customRangeBanner(_customQuery!),
+                          ],
                         ],
-                      ],
+                      ),
                     ),
+                  ),
+                ),
+                Expanded(
+                  child: ListView(
+                    key: const PageStorageKey('statistics-page'),
+                    controller: _scrollController,
+                    primary: false,
+                    padding: const EdgeInsets.fromLTRB(18, 4, 18, 20),
+                    children: [
+                      Center(
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: width),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (widget.controller.status != null)
+                                VersionCompatibilityNotice(
+                                  appVersion: widget.appVersion,
+                                  firmwareVersion:
+                                      widget.controller.status!.firmware,
+                                  minimumAppVersion: widget
+                                      .controller.status!.minimumAppVersion,
+                                ),
+                              // MQTT 切回 BLE 时会短暂没有活动连接；范围统计缓存仍有效，
+                              // 不能只因旧版 mode 缓存为空就把页面替换成离线空态。
+                              if (snapshot == null) ...[
+                                if (_readOnly)
+                                  _offlineEmptyState()
+                                else
+                                  _missingSummary(),
+                              ] else if (snapshot['timeSynced'] == false)
+                                const Padding(
+                                    padding: EdgeInsets.symmetric(vertical: 36),
+                                    child: Text('设备时间未校准，暂时无法按日期统计',
+                                        textAlign: TextAlign.center))
+                              else ...[
+                                _summaryCard(view, comparison),
+                                const SizedBox(height: 8),
+                                _metricRow(view, comparison),
+                                const Padding(
+                                    padding:
+                                        EdgeInsets.only(top: 8, bottom: 16),
+                                    child: Text('入厕次数根据排风记录估算。',
+                                        style: TextStyle(
+                                            color: MimiVentColors.muted,
+                                            fontSize: 12))),
+                                _runtimeChart(view),
+                                const SizedBox(height: 10),
+                                // 最近三天都能拉到单日明细，显示事件列表；
+                                // 更早的范围只有日汇总，退化为按日概览。
+                                if (_range == _StatisticsRange.today ||
+                                    _range == _StatisticsRange.yesterday ||
+                                    _range ==
+                                        _StatisticsRange.dayBeforeYesterday)
+                                  _eventList(
+                                    view.events,
+                                    title: switch (_range) {
+                                      _StatisticsRange.today => '今天事件',
+                                      _StatisticsRange.yesterday => '昨天事件',
+                                      _ => '前天事件',
+                                    },
+                                    rawCount: view.rawEventCount,
+                                    totalCount: view.eventTotal,
+                                    hasMore: view.eventsHasMore,
+                                    loadingMore: _loadingMoreEvents,
+                                    loadError: _eventLoadError,
+                                  )
+                                else
+                                  _dailyBreakdown(view.days),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ],
@@ -838,6 +886,75 @@ class _StatisticsPageState extends State<StatisticsPage> {
                   color: MimiVentColors.muted, fontSize: 12, height: 1.6)),
         ]),
       );
+
+  Widget _missingSummary() {
+    if (_range == _StatisticsRange.custom && _customQuery == null) {
+      return const SizedBox.shrink();
+    }
+    final query = _rangeQuery();
+    final failed = query != null
+        ? _rangeError != null
+        : widget.controller.statisticsFailedFor(_range.wireValue);
+    String date(int seconds) {
+      final d = DateTime.fromMillisecondsSinceEpoch(
+          (seconds + query!.tzOffsetSeconds) * 1000,
+          isUtc: true);
+      return '${d.month}/${d.day}';
+    }
+
+    final label = query == null
+        ? _rangeNames[_range]!
+        : query.singleDay
+            ? date(query.from)
+            : '${date(query.from)} – ${date(query.to - 1)}';
+    final available = <String>[
+      for (final entry in _rangeNames.entries)
+        if (entry.key != _range && _hasData(entry.key)) entry.value
+    ];
+    return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 48),
+        child: Column(children: [
+          if (failed)
+            const Icon(Icons.sync_problem_rounded,
+                color: MimiVentColors.amber, size: 32)
+          else
+            const SizedBox.square(
+                dimension: 24,
+                child: CircularProgressIndicator(strokeWidth: 2)),
+          const SizedBox(height: 16),
+          Text(failed ? '暂时无法获取 $label 的数据' : '正在读取 $label 的统计…',
+              textAlign: TextAlign.center),
+          if (failed) ...[
+            const SizedBox(height: 10),
+            Text(
+                available.isEmpty
+                    ? '请检查设备连接后重试'
+                    : '可切换查看缓存：${available.join("、")}',
+                style: const TextStyle(color: MimiVentColors.muted)),
+            TextButton(
+                key: const ValueKey('statistics-retry-range'),
+                onPressed: _canSynchronize ? () => _loadStatistics() : null,
+                child: const Text('重试')),
+          ],
+        ]));
+  }
+
+  static const _rangeNames = {
+    _StatisticsRange.today: '今天',
+    _StatisticsRange.yesterday: '昨天',
+    _StatisticsRange.dayBeforeYesterday: '前天',
+    _StatisticsRange.sevenDays: '近 7 天',
+    _StatisticsRange.custom: '自选时间'
+  };
+  bool _hasData(_StatisticsRange range) {
+    final q = _rangeQueryFor(range);
+    return q != null
+        ? widget.controller.statisticsRangeFor(q) != null
+        : (range == _StatisticsRange.today ||
+                range == _StatisticsRange.yesterday ||
+                range == _StatisticsRange.sevenDays) &&
+            widget.controller.statisticsFor(range.wireValue) != null;
+  }
 
   Widget _syncStatus(Map<String, dynamic>? data) {
     // 范围接口有独立的刷新状态：旧接口的 loading/failed 标志对它永远为假，
@@ -875,7 +992,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
             : failed
                 ? hasVisibleData
                     ? '同步失败 · 显示上次数据$cachedAtLabel'
-                    : '同步暂不可用 · 将自动重试'
+                    : '同步暂不可用 · 本机暂无缓存'
                 : loading
                     ? hasVisibleData
                         ? '显示本地缓存 · 正在更新$cachedAtLabel'
@@ -892,7 +1009,9 @@ class _StatisticsPageState extends State<StatisticsPage> {
             color: failed ? MimiVentColors.amber : MimiVentColors.muted));
     // 保留旧缓存时不能只告诉用户“失败”：给出明确的手动重试入口，
     // 同步失败也不应把页面退化成空白或只能等待下一次定时刷新。
-    if (!failed || awaitingCustomRange) return statusText;
+    if (!failed || awaitingCustomRange || !hasVisibleData || offline) {
+      return statusText;
+    }
     return Wrap(
       alignment: WrapAlignment.center,
       crossAxisAlignment: WrapCrossAlignment.center,
@@ -950,14 +1069,18 @@ class _StatisticsPageState extends State<StatisticsPage> {
                         unawaited(_pickCustomRange());
                         return;
                       }
+                      final rangeChanged = range != _range;
                       setState(() {
                         _range = range;
                         _selectedChartIndex = null;
                         _selectedIntervalGeneration++;
                         _loadingSelectedIntervalEvents = false;
-                        _selectedIntervalEventsIncomplete = false;
                         _loadingMoreEvents = false;
                       });
+                      if (rangeChanged && _scrollController.hasClients) {
+                        _scrollController.jumpTo(0);
+                      }
+                      widget.onRangeChanged?.call(_rangeLabel(range));
                       unawaited(_loadStatistics(useCache: true));
                     },
                     child: AnimatedContainer(
@@ -974,16 +1097,22 @@ class _StatisticsPageState extends State<StatisticsPage> {
                                 color: MimiVentColors.mint.withOpacity(.2))
                             : null,
                       ),
-                      child: Text(
-                        _rangeLabel(range),
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: selected
-                              ? MimiVentColors.mint
-                              : MimiVentColors.muted,
-                          fontSize: 12,
-                          fontWeight:
-                              selected ? FontWeight.w700 : FontWeight.w500,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(
+                            _rangeLabel(range),
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: selected
+                                  ? MimiVentColors.mint
+                                  : MimiVentColors.muted,
+                              fontSize: 12,
+                              fontWeight:
+                                  selected ? FontWeight.w700 : FontWeight.w500,
+                            ),
+                          ),
                         ),
                       ),
                     ),
@@ -1102,7 +1231,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
           slot(_metricCard(
             title: '感应活动段',
             value: '${view.activityCount}',
-            unit: '次',
+            unit: '段',
             comparisonText: comparison?.activityText,
             comparisonColor: comparison?.activityColor,
           )),
@@ -1138,10 +1267,13 @@ class _StatisticsPageState extends State<StatisticsPage> {
                                 text: ' $unit',
                                 style: const TextStyle(fontSize: 13))
                         ])),
-                    if (comparisonText != null)
-                      Text(comparisonText,
+                    if (comparisonText != null ||
+                        _range.index <=
+                            _StatisticsRange.dayBeforeYesterday.index)
+                      Text(comparisonText ?? ' ',
                           style: TextStyle(
                               color: comparisonColor ?? MimiVentColors.muted,
+                              height: 1.4,
                               fontSize: 12)),
                   ])));
 
@@ -1174,7 +1306,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
                     color: MimiVentColors.mint, shape: BoxShape.circle),
               ),
               const SizedBox(width: 5),
-              const Text('风机运行',
+              const Text('上方 排风分钟',
                   style: TextStyle(color: MimiVentColors.muted, fontSize: 9)),
               const SizedBox(width: 10),
               Container(
@@ -1184,7 +1316,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
                     color: MimiVentColors.amber, shape: BoxShape.circle),
               ),
               const SizedBox(width: 5),
-              const Text('感应跨度',
+              const Text('下方 感应分钟',
                   style: TextStyle(color: MimiVentColors.muted, fontSize: 9)),
             ],
           ),
@@ -1198,9 +1330,9 @@ class _StatisticsPageState extends State<StatisticsPage> {
                 SizedBox(
                   height: 30,
                   child: selectedPoint == null
-                      ? const Text(
-                          '点击图表查看该时段排风与感应跨度',
-                          style: TextStyle(
+                      ? Text(
+                          '${view.chartCaption.split(" · ").firstWhere((v) => v.startsWith("每柱"), orElse: () => "分时统计")} · 点击查看时段详情',
+                          style: const TextStyle(
                               color: MimiVentColors.muted,
                               fontSize: 10,
                               height: 1.4),
@@ -1286,14 +1418,13 @@ class _StatisticsPageState extends State<StatisticsPage> {
                         _range == _StatisticsRange.yesterday ||
                         _range == _StatisticsRange.dayBeforeYesterday))
                   _selectedIntervalDetails(
-                    // 点柱取回的窗口事件优先：整范围刷新只重写 view.events，
-                    // 若这里用 view.events，每分钟自动更新会把详情冲掉。
-                    view.intervalEvents.isNotEmpty
-                        ? view.intervalEvents
-                        : view.events,
+                    view.events,
                     selectedPoint,
-                    loading: _loadingSelectedIntervalEvents,
-                    incomplete: _selectedIntervalEventsIncomplete,
+                    loading: _loadingSelectedIntervalEvents ||
+                        (_loadingMoreEvents && _needsPage(selectedPoint)),
+                    incomplete: _needsPage(selectedPoint) ||
+                        view.detailNotice != null ||
+                        _eventSnapshot?['eventsTruncated'] == true,
                   ),
               ],
             ),
@@ -1428,13 +1559,18 @@ class _StatisticsPageState extends State<StatisticsPage> {
           Flexible(
             child: rows.isEmpty
                 // Center 会撑满可用空间，用 heightFactor:1 让它贴合单行高度。
-                ? const Align(
+                ? Align(
                     alignment: Alignment.center,
                     heightFactor: 1,
                     child: Padding(
-                      padding: EdgeInsets.symmetric(vertical: 10),
-                      child: Text('此时段暂无感应或排风记录',
-                          style: TextStyle(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      child: Text(
+                          loading
+                              ? '正在查找该时段记录…'
+                              : incomplete
+                                  ? '明细尚不完整，暂时无法确认'
+                                  : '此时段暂无感应或排风记录',
+                          style: const TextStyle(
                               color: MimiVentColors.muted, fontSize: 9)),
                     ),
                   )
@@ -1446,11 +1582,16 @@ class _StatisticsPageState extends State<StatisticsPage> {
                     itemBuilder: (context, index) => _timelineRow(rows[index]),
                   ),
           ),
-          if (loading || incomplete)
+          if (!loading && _canSynchronize && _needsPage(point))
+            TextButton(
+                onPressed: () => _loadSelectedIntervalEvents(
+                    point, _selectedIntervalGeneration),
+                child: Text(_eventLoadError == null ? '继续加载该时段' : '重试加载明细'))
+          else if (rows.isNotEmpty && (loading || _needsPage(point)))
             Padding(
               padding: const EdgeInsets.only(top: 3),
               child: Text(
-                loading ? '正在载入此时段完整记录…' : '当前连接未能载入全部记录',
+                loading ? '正在载入此时段完整记录…' : '本机仅有部分记录',
                 style:
                     const TextStyle(color: MimiVentColors.muted, fontSize: 9),
               ),
@@ -1586,7 +1727,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
         ? _shortDuration(day.activitySeconds!)
         : '—';
     final runtime = _shortDuration(day.runtimeMinutes * 60);
-    return '感应 ${day.activityCount} 次 · $span   |   排风 ${day.exhaustCount} 次 · $runtime';
+    return '感应 ${day.activityCount} 段 · $span   |   排风 ${day.exhaustCount} 次 · $runtime';
   }
 
   /// 90 → "1分30秒"；0 → "0秒"；整分省略秒。
@@ -1722,11 +1863,68 @@ class _StatisticsPageState extends State<StatisticsPage> {
         ],
       );
 
+  String _customRangeText(StatisticsQuery query, {bool compact = false}) {
+    DateTime localDay(int seconds) => DateTime.fromMillisecondsSinceEpoch(
+        (seconds + query.tzOffsetSeconds) * 1000,
+        isUtc: true);
+    final start = localDay(query.from);
+    final end = localDay(query.to - 1);
+    if (query.singleDay) {
+      return '${start.month}/${start.day}';
+    }
+    if (compact) {
+      return start.month == end.month
+          ? '${start.month}/${start.day}–${end.day}'
+          : '${start.month}/${start.day}–${end.month}/${end.day}';
+    }
+    return '${start.month}/${start.day} – ${end.month}/${end.day}';
+  }
+
+  Widget _customRangeBanner(StatisticsQuery query) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: MimiVentColors.mint.withOpacity(.08),
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(color: MimiVentColors.mint.withOpacity(.2)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.date_range_rounded,
+                size: 15, color: MimiVentColors.mint),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                query.singleDay
+                    ? '当前查看：${_customRangeText(query)}（单日）'
+                    : '当前查看：${_customRangeText(query)}（${query.dayCount} 天）',
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600),
+              ),
+            ),
+            TextButton(
+              onPressed: _pickCustomRange,
+              style: TextButton.styleFrom(
+                foregroundColor: MimiVentColors.mint,
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                minimumSize: const Size(0, 30),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
+              child: const Text('修改', style: TextStyle(fontSize: 12)),
+            ),
+          ],
+        ),
+      );
+
   String _rangeLabel(_StatisticsRange range) => switch (range) {
         _StatisticsRange.today => '今天',
         _StatisticsRange.yesterday => '昨天',
         _StatisticsRange.dayBeforeYesterday => '前天',
-        _StatisticsRange.custom => '更多时间',
+        _StatisticsRange.custom =>
+          _range == _StatisticsRange.custom && _customQuery != null
+              ? _customRangeText(_customQuery!, compact: true)
+              : '更多时间',
         _StatisticsRange.sevenDays => '近 7 天',
       };
 }
@@ -2036,16 +2234,14 @@ class _StatisticsPreview {
       } else if (status == 'OUT_OF_RETENTION') {
         detailNotice = '该日期明细已过保留期';
       } else if (detail['timeUntrusted'] == true) {
-        detailNotice = '设备时间曾被调整，明细完整性无法保证；可在设置中重置统计批次';
+        detailNotice = '设备时间曾调整，部分时段的明细可能不完整';
       } else if (status == 'CAPACITY_LIMITED') {
         detailNotice = '事件记录已因容量限制被截断';
       }
     }
 
     // 末桶覆盖不足时不改数值，只在说明里标注，避免把"时段没走完"画成"排风变少"。
-    var caption = bucketHours >= 24
-        ? '每柱代表 1 天 · 柱高为排风分钟数'
-        : '每柱代表 $bucketHours 小时 · 柱高为排风分钟数';
+    var caption = bucketHours >= 24 ? '每柱代表 1 天' : '每柱代表 $bucketHours 小时';
     if (chart.isNotEmpty) {
       final last = (buckets.last as Map).cast<String, dynamic>();
       final covered = _intValue(last['cov']);
@@ -3264,4 +3460,19 @@ class _DateWheelState extends State<_DateWheel> {
           ],
         ),
       );
+}
+
+@visibleForTesting
+bool intervalNeedsPage(Map<String, dynamic>? snapshot, DateTime? start) {
+  if (start == null) return false;
+  final events = snapshot?['events'];
+  if (events is! List) return true;
+  if (snapshot?['eventsHasMore'] != true) return false;
+  final detail = snapshot?['detail'];
+  if (detail is Map && detail['timeUntrusted'] == true) return true;
+  final from = start.millisecondsSinceEpoch ~/ 1000;
+  return !events.whereType<Map>().any((e) {
+    final time = e['time'];
+    return time is num && time > 0 && time < from;
+  });
 }

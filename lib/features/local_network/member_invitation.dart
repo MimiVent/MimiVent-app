@@ -71,10 +71,10 @@ class _MemberInviteDialogState extends State<MemberInviteDialog> {
                 child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text('邀请家庭成员',
+                      Text('邀请其他手机',
                           style: Theme.of(context).textTheme.titleLarge),
                       const SizedBox(height: 8),
-                      const Text('在另一部手机上选择「使用成员邀请加入」，扫描下方二维码。'),
+                      const Text('此码由已授权手机生成。在另一部手机上选择「我有加入码」，扫描下方二维码。'),
                       const SizedBox(height: 16),
                       Center(
                           child: ConstrainedBox(
@@ -137,7 +137,7 @@ class _MemberJoinDialogState extends State<MemberJoinDialog> {
     final value = invitation;
     return AlertDialog(
         scrollable: true,
-        title: Text(value == null ? '使用成员邀请加入' : '确认加入设备'),
+        title: Text(value == null ? '我有加入码' : '确认加入设备'),
         insetPadding: const EdgeInsets.all(16),
         content: Column(
             mainAxisSize: MainAxisSize.min,
@@ -163,8 +163,9 @@ class _MemberJoinDialogState extends State<MemberJoinDialog> {
                     decoration: InputDecoration(
                         labelText: '或粘贴加入码',
                         errorMaxLines: 3,
-                        errorText:
-                            invalid ? '请使用完整的成员加入码，网关配置码不能用于加入。' : null)),
+                        errorText: invalid
+                            ? '请使用完整的成员加入码，网关配置码请到「网络与网关设置」导入。'
+                            : null)),
               ] else ...[
                 Text('设备 ${value.deviceId.substring(0, 8)}'),
                 Text(value.url, style: Theme.of(context).textTheme.bodySmall),

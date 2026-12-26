@@ -719,7 +719,7 @@ class NasGatewayTransport {
         if (code == 'SERVICE_CREDENTIAL_MISMATCH') {
           throw NasGatewayException(
             code,
-            '设备与网关的服务授权不同步；请任一已加入手机连接蓝牙，在“设备网络与网关控制”中重置服务授权并重新配置，其他手机随后需要重新加入',
+            '设备与网关的服务授权不同步；请任一已加入手机连接蓝牙，在“设备管理 → 绑定与恢复”中重置服务授权并重新配置，其他手机随后需要重新加入',
           );
         }
         if (code == 'DEVICE_SERVICE_IDENTITY_UNAVAILABLE') {

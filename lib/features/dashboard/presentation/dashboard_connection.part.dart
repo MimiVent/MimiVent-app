@@ -11,15 +11,17 @@ extension _DashboardConnectionSection on _DashboardPageState {
           context: context,
           builder: (dialogContext) => AlertDialog(
             title: const Text('切换到离线查看？'),
-            content: const Text('切换后会断开当前蓝牙连接，只显示本机已缓存的统计数据。'),
+            content: Text(c.nasMqttActive
+                ? '离线查看只显示本机缓存，期间不能控制设备。'
+                : '切换后会断开当前蓝牙连接，只显示本机已缓存的统计数据。'),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(dialogContext, false),
-                child: const Text('继续连接'),
+                child: Text(c.nasMqttActive ? '保持在线' : '继续连接'),
               ),
               FilledButton(
                 onPressed: () => Navigator.pop(dialogContext, true),
-                child: const Text('断开并离线查看'),
+                child: Text(c.nasMqttActive ? '离线查看' : '断开并离线查看'),
               ),
             ],
           ),
@@ -40,6 +42,12 @@ extension _DashboardConnectionSection on _DashboardPageState {
     if (c.offlineViewing) await c.leaveOfflineViewing();
     if (!mounted) return;
     await _scanAndConnect();
+  }
+
+  Future<void> _resumeOnlineFromOffline() async {
+    if (c.offlineViewing) await c.leaveOfflineViewing();
+    if (!mounted) return;
+    await widget.onSwitchToNasMqtt?.call();
   }
 
   Future<void> _openDiagnostics() async {
@@ -111,6 +119,8 @@ extension _DashboardConnectionSection on _DashboardPageState {
         builder: (_) => WifiBindingAndNasPage(
           ble: c.ble,
           initialBinding: c.activeBinding,
+          liveController: c,
+          onConnectForWifi: widget.onConnectForWifi,
           onSwitchToNasMqtt: widget.onSwitchToNasMqtt,
           onOpenWifiProvisioning: () {
             final navigator = Navigator.of(context);
@@ -717,6 +727,7 @@ extension _DashboardConnectionSection on _DashboardPageState {
       Navigator.pop(modalContext);
       // 等弹窗退场动画完成后再清除背景虚化，形成“弹窗退出、页面显清”的衔接。
       await route?.completed;
+      if (mounted) widget.onScanConnected?.call();
       if (mounted) {
         setState(() {
           _connectionRevealActive = false;

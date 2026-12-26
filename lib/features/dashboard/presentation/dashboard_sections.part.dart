@@ -99,6 +99,9 @@ extension _DashboardMainSections on _DashboardPageState {
         StatisticsPage(
           controller: c,
           active: _activeTab == 2,
+          onRangeChanged: (label) {
+            _lastStatsRange = label;
+          },
           appVersion: _appVersion,
         ),
       ],
@@ -135,15 +138,19 @@ extension _DashboardMainSections on _DashboardPageState {
                             ? '蓝牙控制 · 已连接'
                             : '蓝牙已连接 · 正在同步设备状态'
                         : '设备未连接 · 可查看缓存数据';
-    final action = nasMqttActive
-        ? connecting || scanning
-            ? '蓝牙准备中…'
-            : '切换蓝牙'
-        : connecting
-            ? '连接中…'
-            : scanning
-                ? '搜索中…'
-                : '连接设备';
+    final action = offline
+        ? (nasMqttActive && widget.onSwitchToNasMqtt != null
+            ? '恢复在线'
+            : '连接设备')
+        : nasMqttActive
+            ? connecting || scanning
+                ? '蓝牙准备中…'
+                : '切换蓝牙'
+            : connecting
+                ? '连接中…'
+                : scanning
+                    ? '搜索中…'
+                    : '连接设备';
     final icon = offline
         ? Icons.offline_bolt_outlined
         : nasMqttActive && !connecting && !scanning
@@ -157,7 +164,9 @@ extension _DashboardMainSections on _DashboardPageState {
       color: MimiVentColors.surfaceRaised,
       borderRadius: BorderRadius.circular(14),
       child: InkWell(
-        onTap: _leaveOfflineAndConnect,
+        onTap: offline && nasMqttActive && widget.onSwitchToNasMqtt != null
+            ? _resumeOnlineFromOffline
+            : _leaveOfflineAndConnect,
         borderRadius: BorderRadius.circular(14),
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
@@ -218,7 +227,9 @@ extension _DashboardMainSections on _DashboardPageState {
                           ? 'OTA 正在执行，设备仍会独立运行；完成后重新连接即可核验'
                           : (!c.appVersionCompatible && c.lastError != null
                               ? c.lastError!
-                              : '连接蓝牙后同步，设备继续独立运行'),
+                              : c.offlineViewing && c.nasMqttActive
+                                  ? '仅查看本机缓存，点击上方恢复在线或菜单切换蓝牙'
+                                  : '连接蓝牙后同步，设备继续独立运行'),
                       style: const TextStyle(
                           color: MimiVentColors.muted, fontSize: 10)),
                 ],
@@ -330,7 +341,7 @@ extension _DashboardMainSections on _DashboardPageState {
           _mismatchPanel(status),
           const SizedBox(height: 14),
         ],
-        _profileBar(status),
+        _sectionHeader('时间设置', '当前环境 · ${status.activeProfile.label}'),
         const SizedBox(height: 10),
         _settingsCard(settings, !c.profileMatches),
         const SizedBox(height: 14),
@@ -338,11 +349,15 @@ extension _DashboardMainSections on _DashboardPageState {
         AppExpansionTile(
           key: const PageStorageKey('running-details'),
           tilePadding: const EdgeInsets.symmetric(horizontal: 4),
-          title: const Text('查看当前运行配置'),
+          title: const Text('查看设备已生效配置'),
           children: [_runtimeCard(status)],
         ),
         const SizedBox(height: 12),
-        _diagnosticsEntry(),
+        AppExpansionTile(
+            key: const PageStorageKey('advanced-timing'),
+            title: const Text('高级设置'),
+            subtitle: const Text('切换正式运行与 DEV 联调环境'),
+            children: [_profileBar(status)]),
         const SizedBox(height: 12),
         Center(child: _deviceMetaRow(status)),
       ]);

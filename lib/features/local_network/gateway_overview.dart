@@ -5,6 +5,8 @@ import 'device_gateway_state.dart';
 class GatewayOverview extends StatelessWidget {
   const GatewayOverview({
     super.key,
+    this.online,
+    this.verified = false,
     required this.device,
     required this.channel,
     required this.busy,
@@ -19,6 +21,8 @@ class GatewayOverview extends StatelessWidget {
     required this.onVerify,
   });
 
+  final bool? online;
+  final bool verified;
   final String? device;
   final DeviceGatewayState channel;
   final bool busy, active, rejected, checking, pendingSetup;
@@ -35,7 +39,11 @@ class GatewayOverview extends StatelessWidget {
     final (label, icon, action) = switch (channel) {
       _ when pendingSetup && bluetooth => ('继续配置网关', Icons.refresh, onRetry),
       _ when rejected => ('使用邀请重新加入', Icons.group_add_outlined, onJoin),
-      _ when active && !needsSetup => ('验证授权并读取状态', Icons.sync, onVerify),
+      _ when active && !needsSetup => (
+          verified ? '刷新状态' : '验证授权并读取状态',
+          Icons.sync,
+          onVerify
+        ),
       _ => ('扫描或导入配置码', Icons.qr_code_scanner, onScan),
     };
     final message = checking
@@ -51,9 +59,26 @@ class GatewayOverview extends StatelessWidget {
         Text(device == null ? '连接设备' : '设备 $device',
             style: theme.textTheme.titleLarge),
         const SizedBox(height: 18),
-        _line(context, Icons.hub_outlined, '设备与网关', channel.message),
+        _line(
+            context,
+            Icons.hub_outlined,
+            '设备与网关',
+            online == true
+                ? '设备在线'
+                : online == false
+                    ? '设备状态未更新，请刷新或检查设备网络'
+                    : bluetooth
+                        ? channel.message
+                        : '通过网关读取状态，修改设备网络才需要蓝牙。'),
         const Divider(height: 28),
-        _line(context, Icons.phone_android, '这部手机', message, warning: rejected),
+        _line(
+            context,
+            Icons.phone_android,
+            '这部手机',
+            online == true && verified && !checking && !rejected
+                ? '已授权 · 可以控制设备'
+                : message,
+            warning: rejected),
         if (pendingSetup) ...[
           const SizedBox(height: 12),
           Text(
@@ -72,7 +97,7 @@ class GatewayOverview extends StatelessWidget {
             label: Text(label)),
         if (!active && !rejected)
           TextButton(
-              onPressed: busy ? null : onJoin, child: const Text('使用成员邀请加入')),
+              onPressed: busy ? null : onJoin, child: const Text('我有加入码')),
         if (busy && !checking) ...[
           const SizedBox(height: 8),
           const Text('正在处理，请稍候…', textAlign: TextAlign.center),
