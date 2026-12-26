@@ -5,18 +5,23 @@ import '../../data/device_connection_manager.dart';
 class ConnectionStatusBadge extends StatelessWidget {
   const ConnectionStatusBadge({
     required this.connection,
+    this.nasStateStale = false,
     this.onTap,
     super.key,
   });
 
   final DeviceConnectionManager connection;
+  final bool nasStateStale;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
         animation: connection,
         builder: (context, _) {
+          final unavailable =
+              nasStateStale && connection.channel == DeviceChannel.nasMqtt;
           final color = switch (connection.channel) {
+            DeviceChannel.nasMqtt when unavailable => const Color(0xFFFF8A80),
             DeviceChannel.nasMqtt => const Color(0xFF6FE3C1),
             DeviceChannel.ble => const Color(0xFF8DB7FF),
             DeviceChannel.none => const Color(0xFFFF8A80),
@@ -37,7 +42,7 @@ class ConnectionStatusBadge extends StatelessWidget {
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
                   Icon(icon, size: 13, color: color),
                   const SizedBox(width: 4),
-                  Text(connection.label,
+                  Text(unavailable ? '网关暂不可控' : connection.label,
                       style: TextStyle(
                           color: color,
                           fontSize: 9.5,

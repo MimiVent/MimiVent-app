@@ -94,6 +94,7 @@ class _DashboardPageState extends State<DashboardPage> {
   final ValueNotifier<int> _countdownTick = ValueNotifier(0);
   Timer? _countdownTimer;
   MimiVentController get c => widget.controller;
+  bool get _nasUnavailable => c.nasMqttActive && c.nasStateStale;
   bool get _deviceReady =>
       c.connected &&
       !c.offlineViewing &&
@@ -128,7 +129,6 @@ class _DashboardPageState extends State<DashboardPage> {
       if (!mounted ||
           ModalRoute.of(context)?.isCurrent == false ||
           _activeTab != 0 ||
-          !c.nasMqttActive ||
           status == null ||
           (!status.fan && c.displayRemainingMs <= 0)) {
         return;
@@ -176,10 +176,15 @@ class _DashboardPageState extends State<DashboardPage> {
     _toast(notice.$2);
   }
 
+  /// 计时文字同时跟随本地节拍和设备状态变化。BLE 没有每秒通知，
+  /// 只挂节拍会让状态卡在两次轮询之间长时间停在旧值。
   Widget _countdownBuilder(Widget Function() builder) =>
       ValueListenableBuilder<int>(
         valueListenable: _countdownTick,
-        builder: (context, _, __) => builder(),
+        builder: (context, _, __) => AnimatedBuilder(
+          animation: c,
+          builder: (context, ___) => builder(),
+        ),
       );
 
   bool _handleScrollNotification(ScrollNotification notification) {
@@ -343,7 +348,9 @@ class _DashboardPageState extends State<DashboardPage> {
 
   Widget _topBar(double collapse) {
     final online = c.connected;
-    final isRunning = !c.offlineViewing && (c.status?.fan ?? false);
+    final isRunning =
+        !_nasUnavailable && !c.offlineViewing && (c.status?.fan ?? false);
+    final gatewayLabel = _nasUnavailable ? '网关暂不可控' : '网关控制';
     final logoSize = 42 - 14 * collapse;
     return SizedBox(
       height: 54 - 10 * collapse,
@@ -379,7 +386,7 @@ class _DashboardPageState extends State<DashboardPage> {
               ),
               Text(
                 widget.connection == null && _deviceReady
-                    ? (c.nasMqttActive ? '网关控制' : '蓝牙控制')
+                    ? (c.nasMqttActive ? gatewayLabel : '蓝牙控制')
                     : AppIdentity.productSubtitle,
                 style: TextStyle(
                   color: MimiVentColors.muted,
@@ -395,11 +402,14 @@ class _DashboardPageState extends State<DashboardPage> {
             padding: const EdgeInsets.only(right: 6),
             child: ConnectionStatusBadge(
               connection: widget.connection!,
+              nasStateStale: _nasUnavailable,
               onTap: () => showDialog<void>(
                 context: context,
                 builder: (context) => AlertDialog(
                   title: const Text('连接状态'),
-                  content: Text(widget.connection!.detail),
+                  content: Text(_nasUnavailable
+                      ? '网关已连接，但设备状态未更新，暂时无法控制。请等待设备上报或切换蓝牙。'
+                      : widget.connection!.detail),
                   actions: [
                     TextButton(
                         onPressed: () => Navigator.pop(context),

@@ -468,8 +468,11 @@ class WifiBindingController extends ChangeNotifier {
           throw const NasGatewayException(
               'GATEWAY_UNAVAILABLE', '网关未启用或不可达，请连接蓝牙修改设置');
         }
-        if (result.body['resultUnknown'] == true ||
-            result.body['error'] == 'GATEWAY_RESULT_UNKNOWN') {
+        if (result.body['error'] == 'REQUEST_ID_CONFLICT') {
+          throw const NasGatewayException(
+              'REQUEST_UNKNOWN', '设置请求标识冲突，原请求结果未确认，请刷新状态后重试');
+        }
+        if (result.controlResultUnknown) {
           if (await _reconcile(binding, requestId)) {
             settings = Map<String, int>.from(values);
             return;
@@ -480,17 +483,12 @@ class WifiBindingController extends ChangeNotifier {
         if (result.statusCode != 200) {
           final code =
               result.body['error']?.toString() ?? 'HTTP_${result.statusCode}';
-          final isConflict = code == 'REQUEST_ID_CONFLICT';
-          if (!isConflict &&
-              result.body['resultUnknown'] != true &&
-              (result.commandOutcomeKnown ||
-                  result.body['commandPublished'] == false)) {
+          if (result.commandOutcomeKnown ||
+              result.body['commandPublished'] == false) {
             await _clearPending(binding, requestId);
           }
-          if (isConflict) {
-            throw const NasGatewayException(
-                'REQUEST_UNKNOWN', '设置请求标识冲突，原请求结果未确认，请刷新状态后重试');
-          }
+          final unavailable = result.deviceUnavailableMessage;
+          if (unavailable != null) throw NasGatewayException(code, unavailable);
           throw NasGatewayException(
               code,
               code == 'INVALID_SETTINGS'
@@ -583,23 +581,16 @@ class WifiBindingController extends ChangeNotifier {
             throw const NasGatewayException(
                 'REQUEST_UNKNOWN', '控制请求标识冲突，原请求可能仍在执行，已保留待确认记录，请核对设备状态。');
           }
-          if (result.body['resultUnknown'] != true &&
-              (result.commandOutcomeKnown ||
-                  result.body['commandPublished'] == false) &&
-              !['REQUEST_UNKNOWN', 'REQUEST_IN_PROGRESS'].contains(code)) {
+          if (result.controlResultUnknown) {
+            throw const NasGatewayException(
+                'REQUEST_UNKNOWN', '控制结果暂未确认，请核对设备状态，不要重复操作');
+          }
+          if (result.commandOutcomeKnown ||
+              result.body['commandPublished'] == false) {
             await _clearPending(binding, requestId);
           }
-          if (code == 'DEVICE_OFFLINE' || code == 'DEVICE_STATE_UNCONFIRMED') {
-            final message = result.body['message'];
-            throw NasGatewayException(
-              code,
-              message is String && message.trim().isNotEmpty
-                  ? message
-                  : code == 'DEVICE_STATE_UNCONFIRMED'
-                      ? '尚未收到设备实时状态，控制未发送。请刷新设备状态或使用蓝牙控制'
-                      : '设备当前离线，控制未发送。请检查设备电源与网络，或使用蓝牙控制',
-            );
-          }
+          final unavailable = result.deviceUnavailableMessage;
+          if (unavailable != null) throw NasGatewayException(code, unavailable);
           if (code == 'GATEWAY_UNAVAILABLE' || code == 'MQTT_UNAVAILABLE') {
             throw const NasGatewayException(
                 'GATEWAY_UNAVAILABLE', 'MQTT 网关不可达，控制未发送。请检查网关连接或使用蓝牙控制');

@@ -65,15 +65,19 @@ class MimiVentController extends ChangeNotifier {
         lastError = '设备长时间无响应，请关闭手机蓝牙开关后重新连接';
         _notifyIfAlive();
       }
+      // 读失败（含蓝牙请求超时）不能把轮询永久停掉：设备偶尔超过 6 秒才回包，
+      // 一旦停轮询，界面就会一直停在旧状态，直到用户再次操作才有新数据。
+      _pollTick++;
+      final backoff = _statusPollFailures >= 2 ? 3 : 1;
       if (ble.isConnected &&
           !_offlineViewing &&
           status != null &&
-          lastError == null &&
           !ble.isOtaUploading &&
           !ble.isOtaVerifying &&
           !_connectionBootstrapInProgress &&
           !busy &&
-          !_polling) {
+          !_polling &&
+          _pollTick % backoff == 0) {
         refresh();
       }
     });
@@ -89,11 +93,16 @@ class MimiVentController extends ChangeNotifier {
   int get displayFanRunMs {
     final current = status;
     if (current == null) return 0;
-    if (!nasMqttActive || !current.fan) return current.fanRunMs;
-    final started = _fanRunStartedAt;
-    if (started == null) return current.fanRunMs;
-    final elapsed = DateTime.now().difference(started).inMilliseconds;
-    return elapsed > 0 ? elapsed : 0;
+    if (!current.fan) return current.fanRunMs;
+    if (nasMqttActive) {
+      final started = _fanRunStartedAt;
+      if (started == null) return current.fanRunMs;
+      final elapsed = DateTime.now().difference(started).inMilliseconds;
+      return elapsed > 0 ? elapsed : current.fanRunMs;
+    }
+    // BLE 每轮轮询只带回一个采样点，期间由本地时间补足，界面才不会停住。
+    final elapsed = _bleElapsedSinceStatus();
+    return elapsed == null ? current.fanRunMs : current.fanRunMs + elapsed;
   }
 
   /// 两次 NAS 状态采样之间本地推进倒计时，避免倒计时每 3–6 秒才跳一次。
@@ -101,12 +110,25 @@ class MimiVentController extends ChangeNotifier {
     final current = status;
     if (current == null) return 0;
     final remaining = current.remainingMs;
-    if (!nasMqttActive || _nasStatusAt == null || remaining <= 0) {
-      return remaining;
-    }
-    final elapsed = DateTime.now().difference(_nasStatusAt!).inMilliseconds;
+    if (remaining <= 0) return remaining;
+    final elapsed = nasMqttActive
+        ? (_nasStatusAt == null
+            ? null
+            : DateTime.now().difference(_nasStatusAt!).inMilliseconds)
+        : _bleElapsedSinceStatus();
+    if (elapsed == null) return remaining;
     final value = remaining - elapsed;
     return value > 0 ? value : 0;
+  }
+
+  /// 最近一次 BLE 状态读取距今的毫秒数。断链或样本过旧返回 null，
+  /// 避免用陈旧样本推算出一个越走越远的假倒计时。
+  int? _bleElapsedSinceStatus() {
+    final at = _bleStatusAt;
+    if (at == null || !ble.isConnected) return null;
+    final elapsed = DateTime.now().difference(at).inMilliseconds;
+    if (elapsed < 0 || elapsed > 15000) return null;
+    return elapsed;
   }
 
   Map<String, dynamic>? statistics;
@@ -136,6 +158,8 @@ class MimiVentController extends ChangeNotifier {
   TimingSettings? get draftSettings => _settingsDraft?.value;
   TimingProfile profile = TimingProfile.production;
   Timer? _pollTimer;
+  int _pollTick = 0;
+  int _statusPollFailures = 0;
   bool busy = false;
   bool wifiGattCacheStale = false;
   bool _polling = false;
@@ -182,6 +206,7 @@ class MimiVentController extends ChangeNotifier {
   bool nasMqttLost = false;
   bool nasMqttBusy = false;
   bool nasStateStale = false;
+  int? _nasControlRejectedAtMs;
   int nasStateAgeMs = 0;
   bool hasPendingNasMqttRequest = false;
   int? pendingNasMqttRequestAgeMs;
@@ -196,6 +221,7 @@ class MimiVentController extends ChangeNotifier {
   bool _nasRefreshInFlight = false;
   DateTime? _nasStatusAt;
   DateTime? _fanRunStartedAt;
+  DateTime? _bleStatusAt;
 
   bool get nasMqttActive => _wifiBinding != null && _nasMqttSessionReady;
 
@@ -364,6 +390,7 @@ class MimiVentController extends ChangeNotifier {
       _bleConnectedSince ??= DateTime.now();
     } else {
       _bleConnectedSince = null;
+      _bleStatusAt = null;
     }
     final linkChanged = bleConnected != _lastBleConnected;
     _lastBleConnected = bleConnected;
@@ -860,7 +887,8 @@ class MimiVentController extends ChangeNotifier {
       final minimumApp = loadedStatus.minimumAppVersion;
       final appVersion = await _resolveAppVersion();
       final compatible = minimumApp == null ||
-          (appVersion != null && (compareAppToMinimum(appVersion, minimumApp) ?? -1) >= 0);
+          (appVersion != null &&
+              (compareAppToMinimum(appVersion, minimumApp) ?? -1) >= 0);
       ble.setFirmwareAppCompatible(compatible);
       if (!compatible) {
         _bluetoothControlReady = false;
@@ -1004,6 +1032,7 @@ class MimiVentController extends ChangeNotifier {
     _wifiBinding = binding;
     _nasMqttSessionReady = false;
     nasStateStale = false;
+    _nasControlRejectedAtMs = null;
     nasStateAgeMs = 0;
     _lastNasPendingDeviceId = binding.deviceId;
     _lastNasPendingTokenId = binding.tokenId;
@@ -1139,6 +1168,7 @@ class MimiVentController extends ChangeNotifier {
     nasMqttLost = false;
     nasMqttBusy = false;
     nasStateStale = false;
+    _nasControlRejectedAtMs = null;
     nasStateAgeMs = 0;
     _nasSyncFailures = 0;
     _notifyIfAlive();
@@ -1265,14 +1295,25 @@ class MimiVentController extends ChangeNotifier {
         : readStartedAtMs - _nasControlAppliedAtMs;
     final ageMs = reportedAgeMs;
     nasStateAgeMs = ageMs;
-    nasStateStale = data['stale'] != false || data['stateFreshness'] != 'fresh';
-    if (requireFresh && nasStateStale) {
+    final stale = data['stale'] != false || data['stateFreshness'] != 'fresh';
+    if (stale) nasStateStale = true;
+    if (requireFresh && stale) {
       throw const NasGatewayException(
         'DEVICE_MQTT_UNAVAILABLE',
         '设备尚未通过 MQTT 网关 上报实时状态，请检查设备 MQTT 配置和连接',
       );
     }
     if (pendingNasMqttAction != null) return;
+    // 准备失败时缓存可能仍标记为 fresh。保持轮询，只接受失败后上报的实时状态。
+    final rejectedAt = _nasControlRejectedAtMs;
+    if (rejectedAt != null &&
+        (stale ||
+            data['stateAgeKnown'] == false ||
+            rawAge is! num ||
+            rawAge < 0 ||
+            rawAge > readStartedAtMs - rejectedAt)) {
+      return;
+    }
     // 控制刚落地时丢弃出发于控制之前的陈旧快照，避免 UI 回退再跳回。
     if (controlAgeAtReadStart >= 0 &&
         controlAgeAtReadStart < 3000 &&
@@ -1294,6 +1335,8 @@ class MimiVentController extends ChangeNotifier {
       _nasExpectedSettings = null;
     }
     final wasFanOn = status?.fan == true;
+    nasStateStale = stale;
+    _nasControlRejectedAtMs = null;
     status = loaded;
     _nasStatusAt = DateTime.now().subtract(Duration(milliseconds: ageMs));
     if (loaded.fan) {
@@ -1406,6 +1449,7 @@ class MimiVentController extends ChangeNotifier {
 
   Future<void> _nasMqttWriteUnlocked(String path, String body) async {
     final binding = _wifiBinding;
+    final generation = _nasMqttSessionGeneration;
     if (binding == null) {
       throw StateError('MQTT 网关控制通道不可用');
     }
@@ -1457,6 +1501,9 @@ class MimiVentController extends ChangeNotifier {
             '查询上次控制结果失败（HTTP ${prior.statusCode}）；原请求已保留，本次新控制未发送');
       }
     }
+    if (nasStateStale) {
+      throw StateError('网关暂不可控，本次控制未发送。请等待设备上报实时状态或使用蓝牙控制');
+    }
     final requestId = _requestId();
     if (!await NasPendingRequestStore.save(preferences, binding, requestId,
         path: path, body: body)) {
@@ -1474,9 +1521,15 @@ class MimiVentController extends ChangeNotifier {
     if (result.statusCode != 200) {
       final code =
           result.body['error']?.toString() ?? 'HTTP_${result.statusCode}';
-      final isConflict = code == 'REQUEST_ID_CONFLICT';
-      final outcomeKnown = !isConflict &&
-          result.body['resultUnknown'] != true &&
+      final unavailable = result.deviceUnavailableMessage;
+      if (unavailable != null &&
+          generation == _nasMqttSessionGeneration &&
+          identical(binding, _wifiBinding)) {
+        _nasControlRejectedAtMs = DateTime.now().millisecondsSinceEpoch;
+        nasStateStale = true;
+        lastError = unavailable;
+      }
+      final outcomeKnown = !result.controlResultUnknown &&
           (result.commandOutcomeKnown ||
               result.body['commandPublished'] == false);
       if (outcomeKnown) {
@@ -1494,23 +1547,12 @@ class MimiVentController extends ChangeNotifier {
       }
       diagnostics?.warning(
           'MQTT 网关控制拒绝', 'POST $path HTTP ${result.statusCode} $code');
-      if (result.body['resultUnknown'] == true || isConflict) {
+      if (result.controlResultUnknown) {
         throw StateError('控制结果未知，已保留请求编号并阻止重复操作；请刷新状态或连接蓝牙核实');
       }
-      if (code == 'DEVICE_ACK_TIMEOUT' &&
-          result.body['commandPublished'] == false) {
-        throw StateError('设备未响应准备请求，本次控制未执行。请检查设备联网状态或使用蓝牙控制');
-      }
+      if (unavailable != null) throw StateError(unavailable);
       if (code == 'MQTT_UNAVAILABLE') {
         throw StateError('网关暂未连接 MQTT 服务，本次控制未发送。请检查网关连接');
-      }
-      if (code == 'DEVICE_OFFLINE' || code == 'DEVICE_STATE_UNCONFIRMED') {
-        final message = result.body['message'];
-        throw StateError(message is String && message.trim().isNotEmpty
-            ? message
-            : code == 'DEVICE_STATE_UNCONFIRMED'
-                ? '尚未收到设备实时状态，本次控制未发送。请刷新设备状态或使用蓝牙控制'
-                : '设备当前离线，控制未发送。请检查设备电源与网络，或使用蓝牙控制');
       }
       if (code == 'GATEWAY_UNAVAILABLE') {
         throw StateError('无法连接网关，本次控制未发送。请检查网络或使用蓝牙控制');
@@ -1618,9 +1660,11 @@ class MimiVentController extends ChangeNotifier {
       final minimumApp = loaded.minimumAppVersion;
       final appVersion = await _resolveAppVersion();
       final compatible = minimumApp == null ||
-          (appVersion != null && (compareAppToMinimum(appVersion, minimumApp) ?? -1) >= 0);
+          (appVersion != null &&
+              (compareAppToMinimum(appVersion, minimumApp) ?? -1) >= 0);
       ble.setFirmwareAppCompatible(compatible);
       status = loaded;
+      _bleStatusAt = DateTime.now();
       _updateWifiGattCacheState(loaded);
       ble.setDeviceOtaBusy(false);
       _statusInvalid = false;
@@ -1657,7 +1701,9 @@ class MimiVentController extends ChangeNotifier {
             SettingsDraft(saved: loadedSettings, value: loadedSettings);
       }
       lastError = null;
+      _statusPollFailures = 0;
     } catch (error) {
+      _statusPollFailures++;
       if (error is DeviceBusyException) {
         ble.setDeviceOtaBusy(true);
         status = null;
@@ -2476,7 +2522,7 @@ class MimiVentController extends ChangeNotifier {
   }
 
   void _beginPending(String label) {
-    lastError = null;
+    if (!nasStateStale) lastError = null;
     pendingNasMqttAction = label;
     // 使控制开始前发出的状态读取失效，不能让迟到的旧响应回滚乐观状态。
     _nasSnapshotRevision++;

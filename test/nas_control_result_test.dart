@@ -14,6 +14,7 @@ class _Gateway extends NasGatewayTransport {
   int writes = 0;
   String? lastPath;
   bool unknown = false;
+  bool commandOutcomeKnown = false;
   bool unavailable = false;
   String rejectionCode = 'PIR_HIGH';
   Map<String, dynamic>? rejectionBody;
@@ -40,7 +41,8 @@ class _Gateway extends NasGatewayTransport {
         code,
         code == 200
             ? {'ok': true}
-            : {'error': rejectionCode, ...?rejectionBody});
+            : {'error': rejectionCode, ...?rejectionBody},
+        commandOutcomeKnown: commandOutcomeKnown);
   }
 }
 
@@ -125,10 +127,26 @@ void main() {
 
     await controller.control('/api/timed', 'mode=on');
 
-    expect(controller.error, '设备已离线 95 秒，请检查设备电源与网络');
+    expect(controller.error, contains('设备已离线 95 秒，请检查设备电源与网络'));
+    expect(controller.error, contains('未执行'));
     expect(controller.error, isNot(contains('待确认')));
     expect(
         preferences.getString('wifi.pendingControl.device.token-id'), isNull);
+  });
+
+  test('准备阶段超时且命令未发布时显示未执行，清理待确认记录', () async {
+    final gateway = _Gateway()
+      ..code = 503
+      ..rejectionCode = 'DEVICE_ACK_TIMEOUT'
+      ..rejectionBody = {'commandPublished': false};
+    final controller = _Controller(gateway)..selected = binding;
+    addTearDown(controller.dispose);
+
+    await controller.control('/api/timed', 'mode=on');
+
+    expect(controller.error, contains('未执行'));
+    expect(controller.hasPendingControl, isFalse);
+    expect(gateway.writes, 1);
   });
 
   test('普通读取失败继续报告读取错误，不冒充控制成功', () async {
@@ -314,6 +332,59 @@ void main() {
     expect(controller.settings?['manualExhaustMs'], 240000);
   });
 
+  const values = {
+    'startupCooldownMs': 1000,
+    'leaveConfirmMs': 0,
+    'autoExhaustMs': 300000,
+    'manualExhaustMs': 240000,
+    'pauseMs': 600000,
+  };
+
+  for (final code in [
+    'REQUEST_UNKNOWN',
+    'REQUEST_IN_PROGRESS',
+    'REQUEST_BODY_UNKNOWN',
+    'REQUEST_ID_CONFLICT',
+  ]) {
+    test('旧网关设置内层 409 $code 不清除或重发原请求', () async {
+      final gateway = _Gateway()
+        ..code = 409
+        ..rejectionCode = code
+        ..commandOutcomeKnown = true;
+      final controller = _Controller(gateway)..selected = binding;
+      addTearDown(controller.dispose);
+      final prefs = await SharedPreferences.getInstance();
+      await controller.saveSettings(values);
+      final id = await NasPendingRequestStore.read(prefs, binding);
+      expect(id, isNotNull);
+      expect(controller.hasPendingControl, isTrue);
+      expect(controller.error, isNot(contains('未保存')));
+      await controller.saveSettings(values);
+      expect(gateway.writes, 1);
+      expect(await NasPendingRequestStore.read(prefs, binding), id);
+    });
+  }
+
+  test('设置保存准备超时仅在明确未发布时提示未执行并清理请求', () async {
+    final gateway = _Gateway()
+      ..code = 503
+      ..rejectionCode = 'DEVICE_ACK_TIMEOUT'
+      ..rejectionBody = {'commandPublished': false};
+    final controller = _Controller(gateway)..selected = binding;
+    addTearDown(controller.dispose);
+
+    await controller.saveSettings(values);
+    expect(controller.error, contains('未执行'));
+    expect(controller.hasPendingControl, isFalse);
+
+    gateway.rejectionBody = null;
+    await controller.saveSettings(values);
+    expect(controller.error, contains('原请求仍保留'));
+    expect(controller.hasPendingControl, isTrue);
+    await controller.saveSettings(values);
+    expect(gateway.writes, 2);
+  });
+
   test('旧网关 DEVICE_OFFLINE 缺少 commandPublished:false 时保守保留 pending', () async {
     final gateway = _Gateway()
       ..code = 503
@@ -325,12 +396,15 @@ void main() {
 
     await controller.control('/api/timed', 'mode=on');
 
+    expect(controller.error, contains('未确认'));
     expect(controller.hasPendingControl, isTrue);
-    expect(
-        preferences.getString('wifi.pendingControl.device.token-id'), isNotNull);
+    expect(preferences.getString('wifi.pendingControl.device.token-id'),
+        isNotNull);
   });
 
-  test('409 REQUEST_ID_CONFLICT 不允许清理原 pending 且 NasPendingRequestStore 记录 path 与摘要', () async {
+  test(
+      '409 REQUEST_ID_CONFLICT 不允许清理原 pending 且 NasPendingRequestStore 记录 path 与摘要',
+      () async {
     final preferences = await SharedPreferences.getInstance();
     await NasPendingRequestStore.save(preferences, binding, 'req-1',
         path: '/api/timed', body: 'mode=on');
@@ -350,7 +424,7 @@ void main() {
     await controller.control('/api/timed', 'mode=on');
 
     expect(controller.hasPendingControl, isTrue);
-    expect(
-        preferences.getString('wifi.pendingControl.device.token-id'), isNotNull);
+    expect(preferences.getString('wifi.pendingControl.device.token-id'),
+        isNotNull);
   });
 }

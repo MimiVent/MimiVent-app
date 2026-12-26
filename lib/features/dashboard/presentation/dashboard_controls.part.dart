@@ -2,7 +2,7 @@ part of 'dashboard_page.dart';
 
 extension _DashboardControls on _DashboardPageState {
   Widget _statusHero(DeviceStatus status) {
-    final stale = c.nasMqttActive && c.nasStateStale;
+    final stale = _nasUnavailable;
     final on = status.fan && !stale;
     final accent = stale
         ? MimiVentColors.muted
@@ -182,13 +182,13 @@ extension _DashboardControls on _DashboardPageState {
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       for (final item in actions)
         _modeRow(item.$1, item.$3, item.$4, ready ? item.$5 : '',
-            selected: ready &&
-                !(c.nasMqttActive && c.nasStateStale) &&
-                status.mode == item.$2,
-            enabled: !ready ||
-                _canOperate(status, !c.profileMatches,
-                    allowCooldown: item.$1 == ControlOperation.forceExhaust ||
-                        item.$1 == ControlOperation.persistentOff)),
+            selected: ready && !_nasUnavailable && status.mode == item.$2,
+            enabled: !_nasUnavailable &&
+                (!ready ||
+                    _canOperate(status, !c.profileMatches,
+                        allowCooldown:
+                            item.$1 == ControlOperation.forceExhaust ||
+                                item.$1 == ControlOperation.persistentOff))),
     ]);
   }
 
@@ -253,7 +253,7 @@ extension _DashboardControls on _DashboardPageState {
     final updated = c.statisticsCacheUpdatedAtFor('today');
     final runtime = data?['runtimeSeconds'];
     final count = data?['activityCount'];
-    final available = !(c.nasMqttActive && c.nasStateStale) &&
+    final available = !_nasUnavailable &&
         updated != null &&
         DateUtils.isSameDay(updated, DateTime.now()) &&
         !c.statisticsIsCachedFor('today') &&

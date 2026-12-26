@@ -16,7 +16,34 @@ class MimiVentApi {
   String? _lastStatusSignature;
   DateTime? _lastStatusSummaryAt;
 
+  /// 设备在忙（例如正在做网络收发）时会静默丢弃请求，表现为 6 秒无回包。
+  /// 读取是幂等的，超时后重试一次通常就能拿到结果；写请求一律不重试，
+  /// 避免重复执行设备命令。
   Future<Map<String, dynamic>> _request({
+    required String method,
+    required String path,
+    required TimingProfile profile,
+    Map<String, String> query = const {},
+    String body = '',
+  }) async {
+    try {
+      return await _requestOnce(
+          method: method, path: path, profile: profile, query: query, body: body);
+    } catch (error) {
+      final text = error.toString();
+      // 设备明确回“忙”说明这次请求没有被接受，写请求也可以安全重试一次；
+      // 而读取超时只是没等到回包，同样值得再试一次。
+      final retryable = text.contains('设备忙') ||
+          (method == 'GET' && text.contains('蓝牙请求超时'));
+      if (!retryable) rethrow;
+      diagnostics?.info('设备接口', '$method $path 暂不可用，短暂等待后重试一次');
+      await Future<void>.delayed(Duration(milliseconds: method == 'GET' ? 250 : 120));
+      return _requestOnce(
+          method: method, path: path, profile: profile, query: query, body: body);
+    }
+  }
+
+  Future<Map<String, dynamic>> _requestOnce({
     required String method,
     required String path,
     required TimingProfile profile,
@@ -81,6 +108,8 @@ class MimiVentApi {
         return '设备环境已变化，请先同步或切换环境';
       case 'PIR_HIGH':
         return '检测到活动，已阻止临时排风';
+      case 'busy':
+        return '设备忙，请稍后重试';
       case 'STARTUP_COOLDOWN':
         return '设备仍在开机冷静期';
       default:

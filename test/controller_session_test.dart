@@ -5,6 +5,7 @@ import 'package:mimivent_app/features/statistics/presentation/statistics_page.da
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:mimivent_app/data/device_connection_manager.dart';
 import 'package:mimivent_app/data/device_repository.dart';
 import 'package:mimivent_app/data/mimivent_controller.dart';
 import 'package:mimivent_app/data/models.dart';
@@ -12,6 +13,7 @@ import 'package:mimivent_app/data/statistics_query.dart';
 import 'package:mimivent_app/ble/mimivent_ble_manager.dart';
 import 'package:mimivent_app/ble/ble_request_queue.dart';
 import 'package:mimivent_app/features/control/control_operation.dart';
+import 'package:mimivent_app/features/connection/connection_status_badge.dart';
 import 'package:mimivent_app/features/local_network/nas_gateway_transport.dart';
 import 'package:mimivent_app/features/local_network/nas_pending_request_store.dart';
 import 'package:mimivent_app/features/local_network/wifi_binding.dart';
@@ -35,8 +37,10 @@ void main() {
     expect(controller.offlineViewing, isFalse);
     expect(controller.nasMqttActive, isTrue);
     await Future<void>.delayed(Duration.zero);
-    expect((await SharedPreferences.getInstance())
-        .getBool('mimivent.offline_viewing'), isFalse);
+    expect(
+        (await SharedPreferences.getInstance())
+            .getBool('mimivent.offline_viewing'),
+        isFalse);
   });
 
   test('NAS 环境切换同时更新设置和状态，旧缓存不回退环境', () async {
@@ -460,6 +464,106 @@ void main() {
     controller.dispose();
   });
 
+  for (final code in [
+    'DEVICE_OFFLINE',
+    'DEVICE_STATE_UNCONFIRMED',
+    'DEVICE_ACK_TIMEOUT',
+  ]) {
+    test('$code 未发布时提示未执行，旧 fresh 缓存不能恢复控制，新上报后允许新请求', () async {
+      final gateway = _FakeNasGateway()
+        ..state = {..._gatewayState(), 'stateAgeMs': 5000}
+        ..writeResult = NasGatewayHttpResult(
+            503,
+            {
+              'error': code,
+              'commandPublished': false,
+              if (code != 'DEVICE_ACK_TIMEOUT') 'message': '请检查设备网络',
+            },
+            commandOutcomeKnown: true);
+      final controller = MimiVentController(
+          bleManager: _FakeBleManager(),
+          deviceRepository: _FakeRepository(),
+          nasGatewayTransport: gateway);
+      addTearDown(controller.dispose);
+      await controller.activateNasMqtt(_binding());
+
+      final result =
+          await controller.executeOperation(ControlOperation.exhaust);
+      expect((result as OperationRejected).reason, contains('未执行'));
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.nasMqttActive, isTrue);
+      expect(controller.nasStateStale, isTrue);
+      expect(controller.lastError, contains('未执行'));
+      expect(controller.hasPendingNasMqttRequest, isFalse);
+      expect(controller.status?.fan, isFalse);
+      await expectLater(controller.pause(), throwsStateError);
+      expect(gateway.writeCalls, 1);
+
+      gateway.state = {..._gatewayState(), 'stateAgeMs': 0};
+      await controller.loadSettings();
+      expect(controller.nasStateStale, isFalse);
+      expect(controller.lastError, isNull);
+      gateway.writeResult = null;
+      await controller.exhaust();
+      expect(gateway.writeCalls, 2);
+      expect(gateway.queryCalls, 0);
+    });
+  }
+
+  testWidgets('网关连接标识在状态不可用时不显示可控，恢复后重新显示', (tester) async {
+    final connection = DeviceConnectionManager()..update(nasMqtt: true);
+    addTearDown(connection.dispose);
+    Widget badge(bool stale) => MaterialApp(
+        home: Scaffold(
+            body: ConnectionStatusBadge(
+                connection: connection, nasStateStale: stale)));
+    await tester.pumpWidget(badge(true));
+    expect(find.text('网关暂不可控'), findsOneWidget);
+    expect(find.text('MQTT 网关控制'), findsNothing);
+    await tester.pumpWidget(badge(false));
+    expect(find.text('网关暂不可控'), findsNothing);
+    expect(find.text('MQTT 网关控制'), findsOneWidget);
+  });
+
+  for (final result in [
+    const NasGatewayHttpResult(504, {
+      'error': 'DEVICE_ACK_TIMEOUT',
+      'commandPublished': true,
+      'resultUnknown': true,
+    }),
+    for (final code in [
+      'REQUEST_UNKNOWN',
+      'REQUEST_IN_PROGRESS',
+      'REQUEST_BODY_UNKNOWN',
+      'REQUEST_ID_CONFLICT',
+    ])
+      NasGatewayHttpResult(409, {'error': code}, commandOutcomeKnown: true),
+  ]) {
+    test('${result.body['error']} 查询返回 UNKNOWN 时保留原请求，不能误报未执行或重发', () async {
+      final gateway = _FakeNasGateway()
+        ..queryResult = const NasGatewayHttpResult(404, {'error': 'UNKNOWN'})
+        ..writeResult = result;
+      final controller = MimiVentController(
+          bleManager: _FakeBleManager(),
+          deviceRepository: _FakeRepository(),
+          nasGatewayTransport: gateway);
+      addTearDown(controller.dispose);
+      await controller.activateNasMqtt(_binding());
+      final prefs = await SharedPreferences.getInstance();
+      final operation =
+          await controller.executeOperation(ControlOperation.exhaust);
+      expect((operation as OperationRejected).reason, contains('结果未知'));
+      expect(controller.nasStateStale, isFalse);
+      final id = await NasPendingRequestStore.read(prefs, _binding());
+      expect(id, isNotNull);
+      await expectLater(controller.pause(), throwsStateError);
+      expect(controller.hasPendingNasMqttRequest, isTrue);
+      expect(await NasPendingRequestStore.read(prefs, _binding()), id);
+      expect(gateway.queryCalls, 1);
+      expect(gateway.writeCalls, 1);
+    });
+  }
+
   test('OTA 传输层重连后先校时再恢复配置，后续轮询不重复校时', () async {
     final ble = _FakeBleManager();
     final repository = _FakeRepository();
@@ -758,6 +862,17 @@ void main() {
     expect(controller.hasPendingNasMqttRequest, isFalse);
     expect(controller.status?.mode, 'auto');
     expect(controller.status?.fan, isFalse);
+    expect(controller.nasStateStale, isTrue);
+
+    // 失败后补读必须在 _endPending() 之后发起，不能被旧 revision 丢弃。
+    gateway.pendingRead!.complete(NasGatewayHttpResult(200, {
+      ..._gatewayState(),
+      'mode': 'timed_off',
+      'stateAgeMs': 0,
+    }));
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.status?.mode, 'timed_off');
+    expect(controller.nasStateStale, isFalse);
 
     // 2) 结果未知（504 resultUnknown）时保留待确认，不得当作未发生悄悄清掉 pending；新请求写入 path 与摘要
     gateway.pendingRead = null;
@@ -774,24 +889,7 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     expect(NasPendingRequestStore.readPath(prefs, _binding()), '/api/timed');
     expect(NasPendingRequestStore.readDigest(prefs, _binding()), isNotNull);
-
-    // 3) 失败后刷新必须在 _endPending() 递增 revision 之后发起，不能被 _nasSnapshotRevision 丢弃
-    final delayedRead = Completer<NasGatewayHttpResult?>();
-    gateway.pendingRead = delayedRead;
-    gateway.state = {..._gatewayState(), 'mode': 'timed_off', 'fan': false};
-    gateway.writeResult = const NasGatewayHttpResult(
-        503,
-        {
-          'error': 'DEVICE_STATE_UNCONFIRMED',
-          'commandPublished': false,
-          'resultUnknown': false,
-        },
-        commandOutcomeKnown: true);
-    await expectLater(controller.exhaust(), throwsStateError);
-    delayedRead.complete(NasGatewayHttpResult(200, gateway.state));
-    await Future<void>.delayed(Duration.zero);
-    await Future<void>.delayed(Duration.zero);
-    expect(controller.status?.mode, 'timed_off');
+    expect(gateway.writeCalls, 2);
   });
 }
 
@@ -842,6 +940,7 @@ class _FakeNasGateway extends NasGatewayTransport {
   int queryCalls = 0;
   bool writeUnknown = false;
   NasGatewayHttpResult? writeResult;
+  NasGatewayHttpResult? queryResult;
   Future<NasGatewayHttpResult?> Function()? onWrite;
   Completer<NasGatewayHttpResult?>? pendingRead;
   Map<String, dynamic> state = _gatewayState();
@@ -873,7 +972,7 @@ class _FakeNasGateway extends NasGatewayTransport {
   Future<NasGatewayHttpResult?> queryRequest(
       WifiBinding binding, String requestId) async {
     queryCalls++;
-    return null;
+    return queryResult;
   }
 }
 
