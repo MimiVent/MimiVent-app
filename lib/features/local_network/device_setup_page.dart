@@ -84,13 +84,15 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
     }
   }
 
-  Future<void> _open({bool wifi = false, bool scan = false}) async {
+  Future<void> _open(
+      {bool wifi = false, bool scan = false, bool join = false}) async {
     if (!_current || _loading || widget.ble.isOtaExclusive) return;
     final switchChannel =
         await Navigator.of(context).push<bool>(MaterialPageRoute(
       builder: (_) => wifi
           ? WifiProvisioningPage(ble: widget.ble, networkOnly: true)
-          : WifiBindingAndNasPage(ble: widget.ble, scanOnOpen: scan),
+          : WifiBindingAndNasPage(
+              ble: widget.ble, scanOnOpen: scan, joinOnOpen: join),
     ));
     if (!mounted) return;
     if (switchChannel == true) {
@@ -135,7 +137,7 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
                 SetupNext.retry => _failed
                     ? '请检查蓝牙配对和设备连接后重试。'
                     : network
-                        ? '请等待连接完成后刷新，或在高级设置中检查配置。'
+                        ? '请等待连接完成后刷新，或在网关高级设置中检查配置。'
                         : '未能确认固件能力。可以继续使用蓝牙，或检查固件版本后重试。',
               };
     return Scaffold(
@@ -188,9 +190,13 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
               _ => '重新检查',
             }),
           ),
+          if (network)
+            TextButton(
+                onPressed: () => _open(join: true),
+                child: const Text('我有加入码')),
           if (network && next != SetupNext.verify)
             TextButton(
-                onPressed: () => _open(), child: const Text('成员邀请与高级设置')),
+                onPressed: () => _open(), child: const Text('网关高级设置')),
           if (result?.wifi == true)
             TextButton(
                 onPressed: () => _open(wifi: true),

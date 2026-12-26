@@ -76,6 +76,7 @@ class _FirmwareUpdatePageState extends State<FirmwareUpdatePage>
   bool _backgroundPausePending = false;
   bool _statusRefreshInFlight = false;
   bool _statusRefreshPending = false;
+  bool _showDetails = false;
   String? _lastQueriedDeviceId;
   Timer? _connectionRefreshTimer;
   DateTime? _transferStartedAt;
@@ -1364,213 +1365,383 @@ class _FirmwareUpdatePageState extends State<FirmwareUpdatePage>
       ? '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB'
       : '${(bytes / 1024).toStringAsFixed(1)} KB';
 
-  @override
-  Widget build(BuildContext context) => PopScope(
-        canPop: !_working && !_startInProgress,
-        onPopInvoked: (didPop) {
-          if (!didPop) unawaited(_handleBack());
+  String _phaseSummary() {
+    if (!widget.ble.isConnected) {
+      return '当前未连接蓝牙，请先在首页连接设备后再升级';
+    }
+    if (_otaCapabilities == null || _deviceStatus == null) {
+      return '正在读取设备当前升级状态…';
+    }
+    if (_deviceStatus == 'UNSUPPORTED') {
+      return _otaCapabilities == 'ERROR|USB_BOOTSTRAP_REQUIRED'
+          ? '当前固件不支持蓝牙 OTA，首次需通过 USB 刷入'
+          : '当前设备未提供完整 OTA 蓝牙通道';
+    }
+    final snapshot = _taskSnapshot;
+    switch (snapshot.phase) {
+      case OtaTaskPhase.idle:
+      case OtaTaskPhase.ready:
+        return _firmware == null ? '蓝牙已就绪，请选择 .mvota 或 .mvdelta 固件包' : '固件包已就绪，可开始升级';
+      case OtaTaskPhase.uploading:
+        return '正在上传固件包，请保持 App 在前台';
+      case OtaTaskPhase.paused:
+        final progress = snapshot.receivedOffset != null &&
+                snapshot.imageLength != null
+            ? '（${_formatBytes(snapshot.receivedOffset!)} / ${_formatBytes(snapshot.imageLength!)}）'
+            : '';
+        return '已暂停升级并保留设备检查点$progress，可继续续传或放弃任务';
+      case OtaTaskPhase.verifying:
+        return '设备正在校验固件签名，请稍候';
+      case OtaTaskPhase.readyToInstall:
+        final target =
+            snapshot.version != null ? '（v${snapshot.version}）' : '';
+        return '设备已完成签名校验$target，可确认安装并重启';
+      case OtaTaskPhase.installing:
+        return '设备正在安装并重启，重连后将自动核验运行版本';
+      case OtaTaskPhase.installed:
+        final target =
+            snapshot.version != null ? ' v${snapshot.version}' : '';
+        return '设备已完成安装$target，可清除升级记录';
+      case OtaTaskPhase.failed:
+        final reason =
+            snapshot.reason != null ? '（${snapshot.reason}）' : '';
+        return '上次升级未能完成$reason，可刷新状态或重新选择固件';
+      case OtaTaskPhase.unknown:
+        return '升级状态待确认，建议先刷新设备状态';
+    }
+  }
+
+  ({String label, IconData icon, VoidCallback? onPressed, bool busy})
+      _primaryAction() {
+    if (_working && widget.ble.isOtaUploading) {
+      return (
+        label: _legacyProtocolActive ? '中止上传' : '暂停上传',
+        icon: Icons.pause_rounded,
+        busy: false,
+        onPressed: () async {
+          try {
+            if (_legacyProtocolActive) {
+              await _taskController.pause(taskId: _taskId!, legacy: true);
+            } else {
+              await _taskController.pause(taskId: _taskId!, legacy: false);
+            }
+            if (mounted) {
+              setState(() => _status = _legacyProtocolActive
+                  ? '旧协议上传已中止；重试需要从头上传'
+                  : '暂停已确认，可重连后续传');
+            }
+          } catch (error) {
+            if (mounted) {
+              setState(() => _status = '暂停结果待确认：$error');
+            }
+          }
         },
-        child: Scaffold(
-          appBar: AppBar(title: const Text('固件升级')),
-          body: ListView(
-            padding: const EdgeInsets.all(20),
-            children: [
-              if (_upgradeSucceeded) ...[
-                Container(
-                  padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
-                  decoration: BoxDecoration(
-                    color: MimiVentColors.mint.withOpacity(.10),
-                    borderRadius: BorderRadius.circular(16),
-                    border:
-                        Border.all(color: MimiVentColors.mint.withOpacity(.45)),
-                  ),
-                  child: Row(children: [
-                    const Icon(Icons.check_circle_rounded,
-                        color: MimiVentColors.mint, size: 20),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Text('固件升级成功',
-                              style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700)),
-                          const SizedBox(height: 2),
-                          Text('设备当前运行 v${_upgradeSucceededVersion ?? '未知'}',
-                              style: const TextStyle(
-                                  color: MimiVentColors.muted, fontSize: 11)),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      icon: const Icon(Icons.close,
-                          color: MimiVentColors.muted, size: 18),
-                      onPressed: () =>
-                          setState(() => _upgradeSucceeded = false),
-                    ),
-                  ]),
+      );
+    }
+    if (_working || _startInProgress) {
+      return (
+        label: widget.ble.isOtaVerifying ? '设备正在校验…' : '正在准备升级…',
+        icon: Icons.hourglass_top_rounded,
+        busy: true,
+        onPressed: null,
+      );
+    }
+    if (!widget.ble.isConnected ||
+        _otaCapabilities == null ||
+        _deviceStatus == null) {
+      return (
+        label: '刷新设备状态',
+        icon: Icons.refresh_rounded,
+        busy: false,
+        onPressed: widget.ble.isConnected ? _refreshStatus : null,
+      );
+    }
+    if (_deviceStatus == 'UNSUPPORTED') {
+      return (
+        label: '重新检查设备能力',
+        icon: Icons.refresh_rounded,
+        busy: false,
+        onPressed: _refreshStatus,
+      );
+    }
+    final phase = _taskSnapshot.phase;
+    if (phase == OtaTaskPhase.installing || phase == OtaTaskPhase.verifying) {
+      return (
+        label: '刷新升级状态',
+        icon: Icons.refresh_rounded,
+        busy: false,
+        onPressed: _refreshStatus,
+      );
+    }
+    if (phase == OtaTaskPhase.installed) {
+      return (
+        label: '清除已核验升级记录',
+        icon: Icons.done_all_rounded,
+        busy: false,
+        onPressed: _abandonTask,
+      );
+    }
+    if (_firmware == null) {
+      return (
+        label: '选择 OTA 固件包',
+        icon: Icons.folder_open_rounded,
+        busy: false,
+        onPressed: _pickFirmware,
+      );
+    }
+    if (phase == OtaTaskPhase.readyToInstall) {
+      return (
+        label: '安装已校验固件',
+        icon: Icons.system_update_alt_rounded,
+        busy: false,
+        onPressed: _startUpdate,
+      );
+    }
+    if (phase == OtaTaskPhase.paused) {
+      return (
+        label: '继续上传',
+        icon: Icons.play_arrow_rounded,
+        busy: false,
+        onPressed: _startUpdate,
+      );
+    }
+    return (
+      label: '开始 BLE 升级',
+      icon: Icons.upload_rounded,
+      busy: false,
+      onPressed: _startUpdate,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final primary = _primaryAction();
+    final primaryIsRefresh = primary.onPressed == _refreshStatus;
+    final canAbandonSecondary = !_working &&
+        _taskSnapshot.canAbandon &&
+        _taskSnapshot.phase != OtaTaskPhase.installed;
+
+    return PopScope(
+      canPop: !_working && !_startInProgress,
+      onPopInvoked: (didPop) {
+        if (!didPop) unawaited(_handleBack());
+      },
+      child: Scaffold(
+        appBar: AppBar(title: const Text('固件升级')),
+        body: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            if (_upgradeSucceeded) ...[
+              Container(
+                padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+                decoration: BoxDecoration(
+                  color: MimiVentColors.mint.withOpacity(.10),
+                  borderRadius: BorderRadius.circular(16),
+                  border:
+                      Border.all(color: MimiVentColors.mint.withOpacity(.45)),
                 ),
-                const SizedBox(height: 14),
-              ],
-              _panel(
-                icon: Icons.bluetooth_connected_rounded,
-                title: '蓝牙连接状态',
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                          '升级通过当前蓝牙连接执行，无需接触开发板。确认开始后风机保持关闭；请将手机放在设备附近并保持 App 前台运行。'),
-                      const SizedBox(height: 12),
-                      Text('OTA 能力：${_otaCapabilities ?? '尚未读取'}',
-                          style: const TextStyle(color: MimiVentColors.muted)),
-                      const SizedBox(height: 6),
-                      Text('设备状态：${_deviceStatus ?? '尚未读取'}',
-                          style: const TextStyle(color: MimiVentColors.mint)),
-                      if (_taskSnapshot.canAbandon &&
-                          _taskSnapshot.phase != OtaTaskPhase.installed)
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: TextButton.icon(
-                            onPressed: _working ? null : _abandonTask,
-                            icon: const Icon(Icons.delete_outline_rounded),
-                            label: const Text('放弃升级任务'),
-                          ),
-                        ),
-                      if (_taskSnapshot.phase == OtaTaskPhase.installed)
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: TextButton.icon(
-                            onPressed: _working ? null : _abandonTask,
-                            icon: const Icon(Icons.delete_outline_rounded),
-                            label: const Text('清除已核验升级记录'),
-                          ),
-                        ),
-                      Align(
-                        alignment: Alignment.centerRight,
-                        child: TextButton.icon(
-                          onPressed: _working ? null : _refreshStatus,
-                          icon: const Icon(Icons.refresh_rounded),
-                          label: const Text('刷新设备状态'),
-                        ),
-                      ),
-                    ]),
+                child: Row(children: [
+                  const Icon(Icons.check_circle_rounded,
+                      color: MimiVentColors.mint, size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('固件升级成功',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 2),
+                        Text('设备当前运行 v${_upgradeSucceededVersion ?? '未知'}',
+                            style: const TextStyle(
+                                color: MimiVentColors.muted, fontSize: 11)),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.close,
+                        color: MimiVentColors.muted, size: 18),
+                    onPressed: () => setState(() => _upgradeSucceeded = false),
+                  ),
+                ]),
               ),
               const SizedBox(height: 14),
-              _panel(
-                icon: Icons.system_update_alt_rounded,
-                title: '升级固件',
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
+            ],
+            _panel(
+              icon: Icons.bluetooth_connected_rounded,
+              title: '当前设备与任务',
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      widget.ble.isConnected
+                          ? '当前固件：${_currentFirmwareVersion != null ? 'v$_currentFirmwareVersion' : '读取中…'}'
+                          : '蓝牙尚未连接',
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w600, fontSize: 15),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(_phaseSummary(),
+                        style: const TextStyle(
+                            color: MimiVentColors.muted, height: 1.45)),
+                    const SizedBox(height: 8),
+                    const Text(
+                        '升级通过当前蓝牙连接执行，期间风机保持关闭；请将手机放在设备附近并保持 App 在前台。',
+                        style: TextStyle(
+                            color: MimiVentColors.muted, fontSize: 12)),
+                    const SizedBox(height: 6),
+                    InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () =>
+                          setState(() => _showDetails = !_showDetails),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Row(
+                          children: [
+                            const Expanded(
+                              child: Text('能力与调试详情',
+                                  style: TextStyle(
+                                      fontSize: 13,
+                                      color: MimiVentColors.muted)),
+                            ),
+                            Icon(
+                              _showDetails
+                                  ? Icons.expand_less_rounded
+                                  : Icons.expand_more_rounded,
+                              color: MimiVentColors.muted,
+                              size: 20,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (_showDetails) ...[
+                      const SizedBox(height: 6),
+                      Text('OTA 能力：${_otaCapabilities ?? '尚未读取'}',
+                          style: const TextStyle(
+                              color: MimiVentColors.muted, fontSize: 12)),
+                      const SizedBox(height: 4),
+                      Text('设备原始状态：${_deviceStatus ?? '尚未读取'}',
+                          style: const TextStyle(
+                              color: MimiVentColors.muted, fontSize: 12)),
+                      const SizedBox(height: 4),
+                      Text(
+                          '任务标识：${_taskSnapshot.taskId ?? _taskId ?? '未创建'} · 最低支持固件 v$_minimumFirmwareVersion',
+                          style: const TextStyle(
+                              color: MimiVentColors.muted, fontSize: 12)),
+                      if (_currentStatisticsSchema != null) ...[
+                        const SizedBox(height: 4),
+                        Text('当前存储版本：$_currentStatisticsSchema',
+                            style: const TextStyle(
+                                color: MimiVentColors.muted, fontSize: 12)),
+                      ],
+                    ],
+                  ]),
+            ),
+            const SizedBox(height: 14),
+            _panel(
+              icon: Icons.system_update_alt_rounded,
+              title: '固件升级',
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (_firmware != null) ...[
                       Row(
                         children: [
                           Expanded(
                             child: OutlinedButton.icon(
                               onPressed: _working ? null : _pickFirmware,
                               icon: const Icon(Icons.folder_open_rounded),
-                              label:
-                                  Text(_firmware?.name ?? '选择 OTA 固件包（设备验签）'),
+                              label: Text(_firmware!.name,
+                                  overflow: TextOverflow.ellipsis),
                             ),
                           ),
-                          if (_firmware != null) ...[
-                            const SizedBox(width: 8),
-                            IconButton.filledTonal(
-                              tooltip: '移除已选文件',
-                              onPressed:
-                                  _working ? null : _clearSelectedFirmware,
-                              icon: const Icon(Icons.delete_outline_rounded),
-                            ),
-                          ],
+                          const SizedBox(width: 8),
+                          IconButton.filledTonal(
+                            tooltip: '移除已选文件',
+                            onPressed:
+                                _working ? null : _clearSelectedFirmware,
+                            icon: const Icon(Icons.delete_outline_rounded),
+                          ),
                         ],
                       ),
                       const SizedBox(height: 8),
-                      TextField(
-                        controller: _versionController,
-                        readOnly: true,
-                        decoration: const InputDecoration(
-                          labelText: '固件版本',
-                          hintText: '例如 0.3.3',
-                        ),
+                      Text(
+                        '目标版本：v${_versionController.text.isEmpty ? '未知' : _versionController.text}',
+                        style: const TextStyle(
+                            color: MimiVentColors.mint,
+                            fontWeight: FontWeight.w600),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    if (_working) ...[
+                      const SizedBox(height: 16),
+                      LinearProgressIndicator(
+                        value:
+                            _transferTotal == 0 ? null : _sent / _transferTotal,
+                        color: MimiVentColors.mint,
                       ),
                       const SizedBox(height: 6),
-                      const Text('当前 App 最低支持固件：v$_minimumFirmwareVersion',
-                          style: TextStyle(color: MimiVentColors.muted)),
-                      if (_working) ...[
-                        const SizedBox(height: 16),
-                        LinearProgressIndicator(
-                          value: _transferTotal == 0
-                              ? null
-                              : _sent / _transferTotal,
-                          color: MimiVentColors.mint,
-                        ),
-                        const SizedBox(height: 6),
+                      Text(
+                          '${_formatBytes(_sent)} / ${_formatBytes(_transferTotal)} OTA 包'),
+                      if (_transferBytesPerSecond != null)
                         Text(
-                            '${_formatBytes(_sent)} / ${_formatBytes(_transferTotal)} OTA 包'),
-                        if (_transferBytesPerSecond != null)
-                          Text(
-                              '${_formatBytes(_transferBytesPerSecond!.round())}/秒'
-                              '${_transferRemaining == null ? '' : ' · 剩余约 ${_transferRemaining!.inSeconds} 秒'}'),
-                      ],
-                      const SizedBox(height: 12),
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                          onPressed: _working || _startInProgress
-                              ? null
-                              : _startUpdate,
-                          icon: _working
-                              ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child:
-                                      CircularProgressIndicator(strokeWidth: 2))
-                              : const Icon(Icons.upload_rounded),
-                          label: Text(_working ? '正在升级…' : '开始 BLE 升级'),
-                        ),
+                            '${_formatBytes(_transferBytesPerSecond!.round())}/秒'
+                            '${_transferRemaining == null ? '' : ' · 剩余约 ${_transferRemaining!.inSeconds} 秒'}'),
+                    ],
+                    const SizedBox(height: 12),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: primary.onPressed,
+                        icon: primary.busy
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2))
+                            : Icon(primary.icon),
+                        label: Text(primary.label),
                       ),
-                      if (_working && widget.ble.isOtaUploading) ...[
-                        const SizedBox(height: 8),
-                        SizedBox(
-                          width: double.infinity,
-                          child: OutlinedButton(
-                            onPressed: () async {
-                              try {
-                                if (_legacyProtocolActive) {
-                                  await _taskController.pause(
-                                      taskId: _taskId!, legacy: true);
-                                } else {
-                                  await _taskController.pause(
-                                      taskId: _taskId!, legacy: false);
-                                }
-                                if (mounted) {
-                                  setState(() => _status = _legacyProtocolActive
-                                      ? '旧协议上传已中止；重试需要从头上传'
-                                      : '暂停已确认，可重连后续传');
-                                }
-                              } catch (error) {
-                                if (mounted) {
-                                  setState(() => _status = '暂停结果待确认：$error');
-                                }
-                              }
-                            },
-                            child:
-                                Text(_legacyProtocolActive ? '中止上传' : '暂停上传'),
-                          ),
-                        ),
-                      ],
-                    ]),
-              ),
-              const SizedBox(height: 14),
-              Text(_status,
-                  style: const TextStyle(
-                      color: MimiVentColors.muted, height: 1.4)),
-            ],
-          ),
+                    ),
+                    if (!primaryIsRefresh || canAbandonSecondary) ...[
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          if (!primaryIsRefresh &&
+                              !_working &&
+                              widget.ble.isConnected)
+                            TextButton.icon(
+                              onPressed: _refreshStatus,
+                              icon: const Icon(Icons.refresh_rounded, size: 18),
+                              label: const Text('刷新设备状态'),
+                            ),
+                          if (canAbandonSecondary)
+                            TextButton.icon(
+                              onPressed: _abandonTask,
+                              icon: const Icon(Icons.delete_outline_rounded,
+                                  size: 18),
+                              label: const Text('放弃升级任务'),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ]),
+            ),
+            const SizedBox(height: 14),
+            Text(_status,
+                style:
+                    const TextStyle(color: MimiVentColors.muted, height: 1.4)),
+          ],
         ),
-      );
+      ),
+    );
+  }
 
   Widget _panel(
           {required IconData icon,

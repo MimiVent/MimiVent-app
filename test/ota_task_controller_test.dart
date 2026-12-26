@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:mimivent_app/features/firmware_update/firmware_update_page.dart';
 import 'package:mimivent_app/features/firmware_update/ota_task_controller.dart';
 import 'package:mimivent_app/transport/device_transport.dart';
 
@@ -124,9 +126,47 @@ void main() {
       expect(controller.snapshot.taskId, 'task');
     });
   });
+
+  group('FirmwareUpdatePage', () {
+    testWidgets('按任务阶段突出单一主操作，并将 OTA 能力与原始状态收进详情', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final ble = _FakeFirmwareTransport()
+        ..capabilities =
+            'V2|protocol=2|maxChunk=512|verify=sha256|resume=1|deviceId=dev123'
+        ..taskStatus = 'PAUSED|65536|262144|0.7.5|sha|task42|dev123';
+
+      await tester.pumpWidget(MaterialApp(home: FirmwareUpdatePage(ble: ble)));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+
+      // 原始协议串默认收起，界面仅展示可读阶段说明与唯一主按钮。
+      expect(find.textContaining('OTA 能力：'), findsNothing);
+      expect(find.textContaining('已暂停升级并保留设备检查点'), findsOneWidget);
+      expect(find.text('选择 OTA 固件包'), findsOneWidget);
+      expect(find.text('放弃升级任务'), findsOneWidget);
+
+      await tester.ensureVisible(find.text('能力与调试详情'));
+      await tester.tap(find.text('能力与调试详情'));
+      await tester.pumpAndSettle();
+      expect(
+          find.text(
+              'OTA 能力：V2|protocol=2|maxChunk=512|verify=sha256|resume=1|deviceId=dev123'),
+          findsOneWidget);
+
+      // 已安装待清理阶段突显单一清除记录主操作。
+      ble.taskStatus = 'INSTALLED|0.7.5|sha|task42|dev123';
+      await tester.ensureVisible(find.text('刷新设备状态'));
+      await tester.tap(find.text('刷新设备状态'));
+      await tester.pumpAndSettle();
+      expect(find.text('清除已核验升级记录'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  });
 }
 
-class _FakeFirmwareTransport implements FirmwareUpdateTransport {
+class _FakeFirmwareTransport with ChangeNotifier
+    implements FirmwareUpdateTransport {
   String capabilities = 'CAPS|2';
   String taskStatus = 'IDLE';
   String legacyStatus = 'IDLE';

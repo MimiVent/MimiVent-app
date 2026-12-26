@@ -28,6 +28,7 @@ class WifiBindingAndNasPage extends StatefulWidget {
       this.initialBinding,
       this.liveController,
       this.scanOnOpen = false,
+      this.joinOnOpen = false,
       this.onSwitchToNasMqtt,
       super.key});
   final MimiVentBleManager ble;
@@ -38,6 +39,7 @@ class WifiBindingAndNasPage extends StatefulWidget {
   final WifiBinding? initialBinding;
   final MimiVentController? liveController;
   final bool scanOnOpen;
+  final bool joinOnOpen;
 
   /// 加入已有服务成功后，直接请求首页完成 MQTT 通道切换。
   /// 未提供时继续通过路由结果向上回传，兼容嵌套设置入口。
@@ -131,6 +133,12 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
           !widget.ble.isOtaExclusive &&
           ModalRoute.of(context)?.isCurrent == true) {
         await importNasSetupQr();
+      } else if (mounted &&
+          widget.joinOnOpen &&
+          session == _bleSession &&
+          !controller.busy &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        await joinWithCode();
       }
     });
     controller.gatewayTransport.loadConfig().then((value) {

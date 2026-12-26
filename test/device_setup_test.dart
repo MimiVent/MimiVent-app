@@ -246,4 +246,19 @@ void main() {
     expect(methods, ['read', 'read', 'read']);
     await close(t, d);
   });
+
+  testWidgets('联网设备将家庭加入与网关高级设置拆开展示，纯蓝牙版不展示', (t) async {
+    final nas = _Device('nas')..network = 'unconfigured';
+    await show(t, nas);
+    expect(find.text('成员邀请与高级设置'), findsNothing);
+    expect(find.text('我有加入码'), findsOneWidget);
+    expect(find.text('网关高级设置'), findsOneWidget);
+    await close(t, nas);
+
+    final ble = _Device('ble');
+    await show(t, ble);
+    expect(find.text('我有加入码'), findsNothing);
+    expect(find.text('网关高级设置'), findsNothing);
+    await close(t, ble);
+  });
 }
