@@ -6,6 +6,7 @@ import 'nas_gateway_models.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:math';
 
+import '../../shared/widgets/app_tiles.dart';
 import '../../shared/widgets/top_toast.dart';
 import '../../ble/mimivent_ble_manager.dart';
 import 'nas_setup_config.dart';
@@ -378,7 +379,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                     final appId = client['appInstanceId'] as String;
                     final isCurrent = appId == currentAppId;
                     final revoked = client['revoked'] == true;
-                    return ListTile(
+                    return AppListTile(
                       contentPadding: EdgeInsets.zero,
                       title: Text(clientName(client)),
                       subtitle: Text([
@@ -586,7 +587,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                 autocorrect: false,
                 textCapitalization: TextCapitalization.none,
               ),
-              SwitchListTile(
+              AppSwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('启用 网关控制'),
                 subtitle: const Text('网关不可达时会提示切换蓝牙，不会自动改走设备直连'),
@@ -1326,13 +1327,13 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
             ),
           const SizedBox(height: 8),
           if (b?.state == 'active')
-            ExpansionTile(
+            AppExpansionTile(
               key: const PageStorageKey('gateway-members'),
               leading: const Icon(Icons.group_outlined),
               title: const Text('家庭成员'),
               subtitle: const Text('邀请家人、管理已授权手机'),
               children: [
-                ListTile(
+                AppListTile(
                     title: const Text('邀请家庭成员'),
                     subtitle: Text(!gatewayConfigured
                         ? '请先设置手机端网关'
@@ -1340,10 +1341,10 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                             ? '这部手机需要重新加入'
                             : '生成一次性二维码或复制加入码'),
                     onTap: canGenerateJoinCode ? () => showJoinCode(b) : null),
-                ListTile(
+                AppListTile(
                     title: const Text('使用成员邀请加入'),
                     onTap: c.busy ? null : joinWithCode),
-                ListTile(
+                AppListTile(
                     title: const Text('管理已授权手机'),
                     subtitle:
                         Text(gatewayAuthorized ? '查看成员或撤销访问权限' : '请先验证手机授权'),
@@ -1365,7 +1366,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
             onGateway: c.busy ? null : configureNasGateway,
             onHelp: () => showNasSetupGuide(context),
           ),
-          ExpansionTile(
+          AppExpansionTile(
             key: const PageStorageKey('gateway-recovery'),
             leading: const Icon(Icons.build_outlined),
             title: const Text('绑定与恢复'),
@@ -1373,7 +1374,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
             childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
             children: [
               if (b != null)
-                ListTile(
+                AppListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('绑定状态'),
                   subtitle: Text(gatewayAuthorized ? '手机授权已验证' : '本机记录尚未验证'),
@@ -1385,7 +1386,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                   ),
                 ),
               if (b != null)
-                ListTile(
+                AppListTile(
                   contentPadding: EdgeInsets.zero,
                   title: const Text('移除本机记录'),
                   subtitle: const Text('只清理本机记录，不会撤销设备端授权'),
@@ -1398,7 +1399,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                           }
                         },
                 ),
-              ListTile(
+              AppListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('重置设备服务授权'),
                 subtitle: const Text('需要连接蓝牙，重置后所有手机都要重新加入'),
@@ -1413,7 +1414,7 @@ class _WifiBindingAndNasPageState extends State<WifiBindingAndNasPage>
                         }
                       },
               ),
-              ListTile(
+              AppListTile(
                 contentPadding: EdgeInsets.zero,
                 title: const Text('重置本机 WiFi 凭据'),
                 subtitle: const Text('仅用于安全存储损坏后的恢复；需重新绑定'),

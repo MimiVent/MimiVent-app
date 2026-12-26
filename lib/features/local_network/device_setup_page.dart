@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../../ble/mimivent_ble_manager.dart';
+import '../../shared/widgets/app_tiles.dart';
 import '../wifi_provisioning/wifi_provisioning_page.dart';
 import 'device_setup.dart';
 import 'wifi_binding_and_nas_page.dart';
@@ -203,7 +204,7 @@ class _DeviceSetupPageState extends State<DeviceSetupPage> {
   }
 
   Widget _step(IconData icon, String label, String message, bool done) =>
-      ListTile(
+      AppListTile(
         contentPadding: EdgeInsets.zero,
         leading: Icon(icon),
         title: Text(label),

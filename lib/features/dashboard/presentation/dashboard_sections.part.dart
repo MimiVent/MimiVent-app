@@ -335,7 +335,7 @@ extension _DashboardMainSections on _DashboardPageState {
         _settingsCard(settings, !c.profileMatches),
         const SizedBox(height: 14),
         const Divider(height: 1, color: Colors.white12),
-        ExpansionTile(
+        AppExpansionTile(
           key: const PageStorageKey('running-details'),
           tilePadding: const EdgeInsets.symmetric(horizontal: 4),
           title: const Text('查看当前运行配置'),

@@ -20,6 +20,7 @@ import '../../control/device_status_presenter.dart';
 import '../../../app/theme/mimivent_theme.dart';
 import '../../../shared/presentation/mimi_vent_dialogs.dart';
 import '../../../shared/presentation/modal_coordinator.dart';
+import '../../../shared/widgets/app_tiles.dart';
 import '../../../shared/widgets/device_animations.dart';
 import '../../../shared/widgets/top_toast.dart';
 import '../../../shared/widgets/ble_signal_indicator.dart';

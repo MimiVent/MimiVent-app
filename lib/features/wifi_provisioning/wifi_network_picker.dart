@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../shared/widgets/app_tiles.dart';
 import 'wifi_credentials.dart';
 
 class WifiScanSnapshot {
@@ -185,7 +186,7 @@ class _WifiNetworkPickerState extends State<WifiNetworkPicker> {
                               final ssid = network['ssid']?.toString() ?? '';
                               final supported = network['supported'] != false;
                               final selected = ssid == widget.selectedSsid;
-                              return ListTile(
+                              return AppListTile(
                                 selected: selected,
                                 leading: Icon(
                                     (network['rssi'] as num? ?? -100) >= -65

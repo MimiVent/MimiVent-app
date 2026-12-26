@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../shared/widgets/app_tiles.dart';
 import 'device_gateway_state.dart';
 
 class GatewaySettings extends StatelessWidget {
@@ -23,22 +24,22 @@ class GatewaySettings extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ExpansionTile(
+    return AppExpansionTile(
       key: const PageStorageKey('gateway-settings'),
       title: const Text('网络与网关设置'),
       subtitle: const Text('导入配置码或修改网关'),
       leading: const Icon(Icons.tune),
       children: [
-        ListTile(
+        AppListTile(
             title: const Text('导入网关配置码'),
             subtitle: const Text('扫描二维码或选择图片'),
             onTap: onScan),
         if (onWifi != null)
-          ListTile(
+          AppListTile(
               title: const Text('更换设备 WiFi'),
               subtitle: const Text('选择 2.4 GHz 网络'),
               onTap: onWifi),
-        ListTile(
+        AppListTile(
             title: const Text('手机端网关'),
             subtitle: Text(address == null
                 ? '还没有设置网关地址'
@@ -46,7 +47,7 @@ class GatewaySettings extends StatelessWidget {
                     ? address!
                     : '未启用 · $address'),
             onTap: onGateway),
-        ListTile(
+        AppListTile(
             title: const Text('使用已保存的网关绑定'),
             subtitle: Text(address == null
                 ? '请先设置手机端网关'
@@ -54,17 +55,18 @@ class GatewaySettings extends StatelessWidget {
                     ? '请先连接设备蓝牙'
                     : '通过蓝牙确认设备身份'),
             onTap: onBind),
-        ExpansionTile(
+        AppExpansionTile(
             key: const PageStorageKey('gateway-manual'),
             title: const Text('高级设置'),
             children: [
-              ListTile(
+              AppListTile(
                   title: Text(channel.action),
                   subtitle: Text(channel == DeviceGatewayState.disconnected
                       ? '请先在首页连接设备蓝牙。'
                       : '手动填写设备的 MQTT 地址和账号。'),
                   onTap: onBroker),
-              ListTile(title: const Text('如何获取配置码和连接参数？'), onTap: onHelp),
+              AppListTile(
+                  title: const Text('如何获取配置码和连接参数？'), onTap: onHelp),
             ]),
       ],
     );

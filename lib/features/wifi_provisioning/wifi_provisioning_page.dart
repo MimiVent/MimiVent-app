@@ -9,6 +9,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../ble/mimivent_ble_manager.dart';
+import '../../shared/widgets/app_tiles.dart';
 import '../../shared/widgets/top_toast.dart';
 import '../local_network/nas_gateway_transport.dart';
 import '../local_network/wifi_binding.dart';
@@ -536,7 +537,7 @@ class _WifiProvisioningPageState extends State<WifiProvisioningPage> {
                 if (_state != 'loading' &&
                     !(_busy && _state == 'connecting')) ...[
                   const Divider(height: 40),
-                  ListTile(
+                  AppListTile(
                       contentPadding: EdgeInsets.zero,
                       enabled: !_busy,
                       leading: const Icon(Icons.wifi_rounded),

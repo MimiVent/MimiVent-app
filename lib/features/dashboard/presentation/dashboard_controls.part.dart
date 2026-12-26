@@ -263,7 +263,7 @@ extension _DashboardControls on _DashboardPageState {
         runtime >= 0 &&
         count is int &&
         count >= 0;
-    return ListTile(
+    return AppListTile(
       contentPadding: const EdgeInsets.symmetric(horizontal: 4),
       title: Text(available ? '今日排风记录' : '查看排风记录'),
       subtitle: available

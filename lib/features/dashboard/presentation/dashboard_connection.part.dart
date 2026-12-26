@@ -505,7 +505,7 @@ extension _DashboardConnectionSection on _DashboardPageState {
                                                       .isNotEmpty
                                                   ? result.device.platformName
                                                   : AppIdentity.productName);
-                                          return ListTile(
+                                          return AppListTile(
                                             contentPadding:
                                                 const EdgeInsets.symmetric(
                                                     horizontal: 4),
