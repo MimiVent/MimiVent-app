@@ -72,11 +72,13 @@ class _StatisticsPageState extends State<StatisticsPage> {
   StatisticsQuery? _customQuery;
   int? _selectedChartIndex;
   Timer? _refreshTimer;
+  Timer? _rangeLoadDebounceTimer;
 
   /// range 接口的刷新状态：旧接口标志不适用于它，否则界面永远显示"已同步"。
   bool _rangeRefreshing = false;
   Object? _rangeError;
   Timer? _retryTimer;
+  bool _wasNasStale = false;
   bool _loadingMoreEvents = false;
   _ChartPoint? _queuedInterval;
   Object? _eventLoadError;
@@ -93,6 +95,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
   @override
   void initState() {
     super.initState();
+    _wasNasStale = widget.controller.nasStateStale;
     widget.controller.addListener(_onControllerChanged);
     _updateRefreshTimer();
   }
@@ -355,6 +358,8 @@ class _StatisticsPageState extends State<StatisticsPage> {
   }
 
   Future<void> _loadStatistics({bool useCache = false}) async {
+    _rangeLoadDebounceTimer?.cancel();
+    _rangeLoadDebounceTimer = null;
     if (_range == _StatisticsRange.custom && _rangeQuery() == null) return;
     final selectedRange = _range;
     final supplementaryGeneration = ++_supplementaryLoadGeneration;
@@ -677,12 +682,23 @@ class _StatisticsPageState extends State<StatisticsPage> {
   void _onControllerChanged() {
     final canRefresh = _canSynchronize;
     if (canRefresh != _refreshEnabled) _updateRefreshTimer();
+    if (!canRefresh && _rangeRefreshing) _rangeRefreshing = false;
+    final staleNow = widget.controller.nasStateStale;
+    final recoveredFromStale = _wasNasStale && !staleNow;
+    _wasNasStale = staleNow;
+    if (recoveredFromStale &&
+        canRefresh &&
+        _rangeError != null &&
+        !_rangeRefreshing) {
+      unawaited(_loadStatistics(useCache: true));
+    }
     if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    _rangeLoadDebounceTimer?.cancel();
     _retryTimer?.cancel();
     _scrollController.dispose();
     widget.controller.removeListener(_onControllerChanged);
@@ -927,13 +943,18 @@ class _StatisticsPageState extends State<StatisticsPage> {
           if (failed) ...[
             const SizedBox(height: 10),
             Text(
-                available.isEmpty
-                    ? '请检查设备连接后重试'
-                    : '可切换查看缓存：${available.join("、")}',
+                widget.controller.nasStateStale
+                    ? '设备暂时离线或未同步状态，恢复在线后将自动重试'
+                    : available.isEmpty
+                        ? '请检查设备连接后重试'
+                        : '可切换查看缓存：${available.join("、")}',
+                textAlign: TextAlign.center,
                 style: const TextStyle(color: MimiVentColors.muted)),
             TextButton(
                 key: const ValueKey('statistics-retry-range'),
-                onPressed: _canSynchronize ? () => _loadStatistics() : null,
+                onPressed: _canSynchronize && !_rangeRefreshing
+                    ? () => _loadStatistics()
+                    : null,
                 child: const Text('重试')),
           ],
         ]));
@@ -1070,6 +1091,8 @@ class _StatisticsPageState extends State<StatisticsPage> {
                         return;
                       }
                       final rangeChanged = range != _range;
+                      _rangeLoadDebounceTimer?.cancel();
+                      _rangeLoadDebounceTimer = null;
                       setState(() {
                         _range = range;
                         _selectedChartIndex = null;
@@ -1081,7 +1104,33 @@ class _StatisticsPageState extends State<StatisticsPage> {
                         _scrollController.jumpTo(0);
                       }
                       widget.onRangeChanged?.call(_rangeLabel(range));
-                      unawaited(_loadStatistics(useCache: true));
+                      final nextQuery = _rangeQueryFor(range);
+                      final cachedAt = nextQuery == null
+                          ? null
+                          : _rangeLoadedAt[nextQuery.cacheKey];
+                      final freshCacheHit = nextQuery != null &&
+                          cachedAt != null &&
+                          DateTime.now().difference(cachedAt) <
+                              const Duration(minutes: 2) &&
+                          widget.controller.statisticsRangeFor(nextQuery) !=
+                              null;
+                      if (_readOnly ||
+                          !_canSynchronize ||
+                          nextQuery == null ||
+                          freshCacheHit) {
+                        unawaited(_loadStatistics(useCache: true));
+                      } else {
+                        // 快速连续点击日期时保留短暂防抖，避免中间日期占用 ESP32 查询槽位与堆内存。
+                        setState(() {
+                          _rangeRefreshing = true;
+                          _rangeError = null;
+                        });
+                        _rangeLoadDebounceTimer =
+                            Timer(const Duration(milliseconds: 280), () {
+                          if (!mounted || !_canSynchronize) return;
+                          unawaited(_loadStatistics(useCache: true));
+                        });
+                      }
                     },
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 180),

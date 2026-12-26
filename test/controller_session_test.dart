@@ -359,6 +359,75 @@ void main() {
     controller.dispose();
   });
 
+  testWidgets('快速连续切换统计日期时跳过中间请求，设备恢复在线后自动重试失败范围', (tester) async {
+    final gateway = _FakeNasGateway();
+    gateway.state.addAll({'statsRangeApiVersion': 2, 'tzOffsetSeconds': 28800});
+    final rangePaths = <String>[];
+    var failRange = false;
+    gateway.onReadPath = (path) async {
+      final uri = Uri.parse(path);
+      if (uri.path == '/api/stats/range') {
+        rangePaths.add(path);
+        if (failRange) {
+          throw const NasGatewayException('DEVICE_OFFLINE', '设备已离线');
+        }
+        return {
+          'apiVersion': 2,
+          'from': int.parse(uri.queryParameters['from']!),
+          'to': int.parse(uri.queryParameters['to']!),
+          'dayCount': 7,
+          'bucketHours': 12,
+          'summary': <String, dynamic>{'runtimeSeconds': 120},
+          'buckets': [],
+          'coverage': <String, dynamic>{},
+          'deviceId': 'dataset',
+          'dataEpoch': 'epoch'
+        };
+      }
+      return {'events': [], 'total': 0, 'hasMore': false};
+    };
+    final controller = MimiVentController(
+        bleManager: _FakeBleManager(),
+        deviceRepository: _FakeRepository(),
+        nasGatewayTransport: gateway);
+    await controller.activateNasMqtt(_binding());
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: StatisticsPage(
+                controller: controller, active: true, appVersion: '0.7.6'))));
+    await tester.pumpAndSettle();
+
+    rangePaths.clear();
+    // 在防抖窗口内连续切 昨天 → 前天 → 近 7 天，只发出最终的近 7 天查询。
+    await tester.tap(find.text('昨天'));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(find.text('前天'));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(find.text('近 7 天'));
+    await tester.pumpAndSettle();
+    expect(rangePaths.length, 1);
+
+    // 模拟设备短暂离线导致自选/切换失败，恢复在线后自动重新拉取。
+    failRange = true;
+    gateway.state['stale'] = true;
+    gateway.state['stateFreshness'] = 'stale';
+    await controller.loadSettings();
+    await tester.tap(find.text('前天'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('恢复在线后将自动重试'), findsOneWidget);
+
+    failRange = false;
+    gateway.state['stale'] = false;
+    gateway.state['stateFreshness'] = 'fresh';
+    await controller.loadSettings();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('暂时无法获取'), findsNothing);
+    expect(rangePaths.length, greaterThanOrEqualTo(2));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
+
   test('范围缓存隔离设备，批次变化后丢弃旧查询的迟到响应', () async {
     final ble = _FakeBleManager()
       ..connectionStatus = BleConnectionStatus.connected;

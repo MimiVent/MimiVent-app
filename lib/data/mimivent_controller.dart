@@ -1203,7 +1203,7 @@ class MimiVentController extends ChangeNotifier {
           }
           _nasSyncFailures++;
           diagnostics?.warning('MQTT 网关 同步', '状态同步失败：$error');
-          if (_nasSyncFailures >= 2) _handleNasMqttLost(error);
+          if (_nasSyncFailures >= 3) _handleNasMqttLost(error);
         }).whenComplete(() => _nasRefreshInFlight = false));
       }
       if (nasMqttActive) _scheduleNasSync();
@@ -1396,7 +1396,7 @@ class MimiVentController extends ChangeNotifier {
       final queueMs = queued.elapsedMilliseconds;
       final request = Stopwatch()..start();
       try {
-        return await _nasReadPathUnlocked(path);
+        return await _nasReadPathUnlocked(path, shouldRead: shouldRead);
       } finally {
         diagnostics?.info('MQTT 网关 耗时',
             'query path=$path queueMs=$queueMs requestMs=${request.elapsedMilliseconds}');
@@ -1404,7 +1404,8 @@ class MimiVentController extends ChangeNotifier {
     }, priority: priority);
   }
 
-  Future<Map<String, dynamic>> _nasReadPathUnlocked(String path) async {
+  Future<Map<String, dynamic>> _nasReadPathUnlocked(String path,
+      {bool Function()? shouldRead}) async {
     final binding = _wifiBinding;
     if (binding == null) {
       throw StateError('MQTT 网关控制通道不可用');
@@ -1415,6 +1416,9 @@ class MimiVentController extends ChangeNotifier {
       } catch (error) {
         if (attempt == 0 && _nasTransient(error)) {
           await Future<void>.delayed(const Duration(milliseconds: 200));
+          if (shouldRead != null && !shouldRead()) {
+            throw _ObsoleteStatisticsQuery();
+          }
           continue;
         }
         rethrow;
